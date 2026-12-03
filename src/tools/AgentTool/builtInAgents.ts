@@ -16,7 +16,7 @@ export function areExplorePlanAgentsEnabled(): boolean {
     // external behavior). A/B test treatment sets false to measure impact of removal.
     return getFeatureValue_CACHED_MAY_BE_STALE('tengu_amber_stoat', true)
   }
-  return false
+  return true;
 }
 
 /**
