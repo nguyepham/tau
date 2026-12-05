@@ -29,7 +29,7 @@ export function initBundledSkills(): void {
   registerLoremIpsumSkill()
   registerSkillifySkill()
   registerRememberSkill()
-  registerSimplifySkill()
+  // registerSimplifySkill()
   registerBatchSkill()
   registerStuckSkill()
   if (feature('KAIROS') || feature('KAIROS_DREAM')) {
