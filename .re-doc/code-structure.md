@@ -1,0 +1,3826 @@
+# Code Structure
+
+Tau `0.92.48` at `50b6da0`. Use the module map to choose an entry point. The [file inventory](#existing-files-inventory) lists source, test and configuration paths relative to the repository root.
+
+## Build System
+
+* **Type:** npm workspace with a Node/esbuild default build. [package.json](../../package.json) declares the root CLI, `packages/*` workspace, lifecycle hooks, binary aliases and release checks. [package-lock.json](../../package-lock.json) locks development installs. The root is not a Maven, Gradle or Brazil build.
+* **Configuration:** [tsconfig.json](../../tsconfig.json) selects ESNext modules, `src/*` aliases, bundler resolution, strict checking and React JSX. The [default builder](../../build.mjs#L154) compiles `src/entrypoints/cli.tsx` to `dist/tau.mjs`. It also creates the `dist/cli.mjs` launcher. The launcher and main bundle are different files.
+* **Alternate build:** [build.ts](../../build.ts) writes `dist/cli.mjs` using Bun. [bunfig.toml](../../bunfig.toml) preloads source-test shims. Do not assume identical artifacts across both builds.
+* **Independent targets:** Two Go modules, a Rust workspace, six platform-specific voice distributions and two VS Code extensions have separate build or packaging steps. See [component inventory](component-inventory.md). The release process stages a [production shrinkwrap](../../release/production-shrinkwrap.mjs) for npm packing.
+
+| Root command | Effect |
+| --- | --- |
+| `npm ci` | Reproduce the npm install from the root lock. Includes lifecycle scripts and may download platform assets. |
+| `npm run build` | Build the default CLI with Node and esbuild. |
+| `npm run build:bun` | Use the Bun builder instead. |
+| `npm run build:native-shell` and `npm run build:native-tools` | Build Go executables under `dist/native` when a suitable Go toolchain is available. |
+| `npm run build:native-voice` | Compile the target Rust addon using the locked graph. |
+| `npm run test:plans`, `npm run test:voice`, `npm run test:auth` | Run selected suites, not the full CI matrix. See [test coverage](code-quality-assessment.md#test-coverage). |
+
+## Key Classes/Modules
+
+```mermaid
+flowchart TD
+    Entry[entrypoints/cli.tsx] --> Main[main.tsx]
+    Main --> Launch[replLauncher.tsx]
+    Launch --> UI[screens/REPL.tsx]
+    Main --> Print[cli/print.ts]
+    Print --> Engine[QueryEngine.ts]
+    UI --> Query[query.ts]
+    Engine --> Query
+    Query --> Deps[query/deps.ts]
+    Deps --> Model[services/api/claude.ts]
+    Model --> Client[services/api/client.ts]
+    Client --> Shim[providers/providerShim.ts]
+    Shim --> Lanes[lanes/provider-bridge.ts]
+    Query --> Exec[services/tools]
+    Exec --> Contract[Tool.ts]
+    Exec --> Implementations[tools and MCP]
+    Engine --> History[utils/sessionStorage.ts]
+    Main --> ACP[acp/index.ts]
+    Main --> MCP[entrypoints/mcp.ts]
+```
+
+### Where to start a change
+
+| Concern | Start here | Check alongside it |
+| --- | --- | --- |
+| Terminal input, dialogs and rendering | [REPL](../../src/screens/REPL.tsx), [components](../../src/components), [Ink](../../src/ink) | Keybindings, hooks, narrow terminals and terminal fixtures. |
+| Slash command | [Command registry](../../src/commands.ts), [definitions](../../src/commands) | Command metadata, enabled conditions and headless behavior. Disabled stubs are not implementations. |
+| Turn behavior | [query](../../src/query.ts#L315), [dependencies](../../src/query/deps.ts) | Interactive and print callers, compaction, cancellation and agent turns. |
+| Tool | [Tool contract](../../src/Tool.ts#L397), [registry](../../src/tools.ts), [executor](../../src/services/tools/toolExecution.ts) | Schema, policy, display, provider mapping, Eval bridge and MCP exposure. |
+| Model integration | [Registry](../../src/utils/model/providerRegistry.ts), [provider shim](../../src/services/api/providers/providerShim.ts#L314), [lanes](../../src/lanes) | Authentication, transport, tool projection, token accounting and replay. |
+| Persistence | [Session storage](../../src/utils/sessionStorage.ts#L1654), [history](../../src/history.ts) | Transcript chains, subagents and resume. They are distinct from prompt history and file snapshots. |
+
+## Design Patterns
+
+| Pattern | Location | Purpose and implementation |
+| --- | --- | --- |
+| Async generator pipeline | [query.ts](../../src/query.ts#L315), [QueryEngine.ts](../../src/QueryEngine.ts#L236) | Yield incremental events during work. Separate internal terminal state from SDK output. |
+| Dependency injection | [query/deps.ts](../../src/query/deps.ts) | Use a production dependency set by default and allow controlled inference and compaction substitutes. |
+| Registry and adapter | [lanes/index.ts](../../src/lanes/index.ts), [provider bridge](../../src/lanes/provider-bridge.ts) | Register specialized lanes and present them through a shared provider interface. |
+| Schema-driven tools | [Tool.ts](../../src/Tool.ts), [MCP server](../../src/entrypoints/mcp.ts) | Pair input definitions with permission, execution and rendering methods. Project schemas for protocol clients. |
+| Host and extension | [plugins](../../src/utils/plugins), [mod fixtures](../../labs/mods/mods) | Discover plugin contributions and apply registered hooks at runtime. |
+| Process adapters | [ACP backend](../../src/acp/tauBackend.ts), [Go helper wrapper](../../src/utils/nativeTauTools.ts) | Keep independently launched programs behind structured streams or command wrappers. |
+
+## Critical Dependencies
+
+Versions are root `package-lock.json` resolutions. See [dependencies](dependencies.md) for all direct declaration scopes, versions and license metadata.
+
+| Dependency | Version | Usage and purpose |
+| --- | --- | --- |
+| `esbuild` | 0.28.2 | Transform and bundle TSX for Node. |
+| `commander` | 12.1.0 | Parse CLI switches and dispatch commands. |
+| `react`, `react-reconciler` | 19.1.10, 0.32.0 | Drive the terminal component tree and local renderer. |
+| `zod` | 4.6.7 | Describe and validate runtime inputs. |
+| `@anthropic-ai/sdk` | 1.3.0 | Supply Messages transport and shared event types. |
+| `@modelcontextprotocol/sdk`, `@agentclientprotocol/sdk` | 1.32.2, 0.26.0 | Connect tool servers and agent clients. |
+
+### Existing Files Inventory
+
+**3,475 paths:** all 3,407 tracked `.ts`, `.tsx`, `.js`, `.mjs`, `.go`, `.rs`, `.css`, `.ps1` and `.cmake` files, plus 68 configuration, workflow, lock, model-data and plugin instruction files. Scope excludes vendored installs, build output, descriptive documentation, media, license notices and per-directory Git ignore files. Paths include test fixtures and disabled compatibility stubs.
+
+Descriptions combine module responsibilities with source declarations, command metadata and example test names. Identifiers in parentheses are navigation hints, not a complete export list. A test description states intent, not a passing result.
+
+[Root and CI](#root-and-ci) · [src root](#src-root) · [src/acp](#srcacp) · [src/assistant](#srcassistant) · [src/bootstrap](#srcbootstrap) · [src/bridge](#srcbridge)
+
+[src/buddy](#srcbuddy) · [src/cli](#srccli) · [src/commands](#srccommands) · [src/components](#srccomponents) · [src/constants](#srcconstants) · [src/context](#srccontext)
+
+[src/coordinator](#srccoordinator) · [src/entrypoints](#srcentrypoints) · [src/hooks](#srchooks) · [src/ink](#srcink) · [src/keybindings](#srckeybindings) · [src/lanes](#srclanes)
+
+[src/memdir](#srcmemdir) · [src/migrations](#srcmigrations) · [src/moreright](#srcmoreright) · [src/native-ts](#srcnative-ts) · [src/outputStyles](#srcoutputstyles) · [src/plugins](#srcplugins)
+
+[src/query](#srcquery) · [src/remote](#srcremote) · [src/schemas](#srcschemas) · [src/screens](#srcscreens) · [src/server](#srcserver) · [src/services](#srcservices)
+
+[src/skills](#srcskills) · [src/state](#srcstate) · [src/tasks](#srctasks) · [src/tools](#srctools) · [src/types](#srctypes) · [src/upstreamproxy](#srcupstreamproxy)
+
+[src/utils](#srcutils) · [src/vim](#srcvim) · [src/voice](#srcvoice) · [editors](#editors) · [labs](#labs) · [native](#native)
+
+[packages](#packages) · [platform-packages](#platform-packages) · [plugins](#plugins) · [release](#release) · [scripts](#scripts) · [tau-vscode](#tau-vscode)
+
+[test](#test)
+
+#### Root and CI
+
+- `.gitattributes`: Set Git file handling rules
+- `.github/scripts/ensure-ripgrep.ps1`: Make ripgrep available for Windows CI
+- `.github/workflows/ci.yml`: Run platform, build, integration and install policy checks
+- `.github/workflows/native-voice.yml`: Build, test and assemble native voice release artifacts
+- `.gitignore`: Exclude local files and generated artifacts
+- `.npmrc`: Set local npm preferences
+- `.vscode/extensions.json`: Recommend editor extensions
+- `.vscode/launch.json`: Configure editor debug launches
+- `.vscode/settings.json`: Set workspace editor preferences
+- `.vscode/tasks.json`: Define editor tasks
+- `build-shim.mjs`: Prepare compatibility shims for the CLI bundle
+- `build.mjs`: Bundle Tau for Node, validate imports and emit the launcher
+- `build.ts`: Bundle the alternate CLI with Bun
+- `bun.lock`: Pin Bun dependency resolutions
+- `bunfig.toml`: Preload source compatibility shims under Bun
+- `package-lock.json`: Pin the npm dependency graph
+- `package.json`: Declare @abdoknbgit/tau package metadata and requirements
+- `tsconfig.json`: Configure TypeScript compilation and resolution
+
+#### src root
+
+- `src/QueryEngine.ts`: Turn submitted prompts into a stream of SDK messages
+- `src/Task.ts`: Define task state and lifecycle contracts
+- `src/Tool.ts`: Define tool schemas, permission checks, context, progress and results
+- `src/commands.ts`: Assemble built-in and dynamically loaded commands
+- `src/context.ts`: Build user and system context for model requests
+- `src/cost-tracker.ts`: Account for model usage and estimated cost
+- `src/costHook.ts`: Surface cost tracking through a React hook
+- `src/dialogLaunchers.tsx`: Launch interactive dialogs outside the main conversation view
+- `src/history.ts`: Store and retrieve prompt history
+- `src/ink.ts`: Expose the local terminal rendering API
+- `src/interactiveHelpers.tsx`: Support interactive startup and terminal dialogs
+- `src/main.tsx`: Configure the command line and select interactive, headless or protocol execution
+- `src/projectOnboardingState.ts`: Track project onboarding state
+- `src/query.ts`: Iterate model requests and tool results until a terminal condition
+- `src/replLauncher.tsx`: Mount the interactive REPL and its context providers
+- `src/setup.ts`: Prepare the working environment for a session
+- `src/tasks.ts`: Collect available task implementations
+- `src/tools.ts`: Assemble the enabled tool set for a session
+
+#### src/acp
+
+- `src/acp/agent.ts`: Map ACP requests to session, configuration, prompt and cancel operations
+- `src/acp/backend.ts`: Define the ACP backend contract and echo implementation
+- `src/acp/convert.ts`: Translate messages and tool information into ACP representations
+- `src/acp/index.ts`: Connect an ACP agent to standard streams
+- `src/acp/tauBackend.ts`: Manage headless CLI children and forward their events to the editor
+
+#### src/assistant
+
+- `src/assistant/sessionHistory.ts`: Remote assistant history: session history (`createHistoryAuthCtx`, `fetchLatestEvents`)
+
+#### src/bootstrap
+
+- `src/bootstrap/state.ts`: Runtime state: state (`isReplBridgeActive`, `getSessionId`)
+
+#### src/bridge
+
+- `src/bridge/bridgeApi.ts`: Remote control bridge: bridge api (`validateBridgeId`, `BridgeFatalError`)
+- `src/bridge/bridgeConfig.ts`: Remote control bridge: bridge config (`getBridgeTokenOverride`, `getBridgeBaseUrlOverride`)
+- `src/bridge/bridgeDebug.ts`: Remote control bridge: bridge debug (`registerBridgeDebugHandle`, `clearBridgeDebugHandle`)
+- `src/bridge/bridgeEnabled.ts`: Remote control bridge: bridge enabled (`isBridgeEnabled`, `isBridgeEnabledBlocking`)
+- `src/bridge/bridgeMain.ts`: Remote control bridge: bridge main (`bridgeMain`, `runBridgeLoop`)
+- `src/bridge/bridgeMessaging.ts`: Remote control bridge: bridge messaging (`isSDKMessage`, `isSDKControlResponse`)
+- `src/bridge/bridgePermissionCallbacks.ts`: Remote control bridge: bridge permission callbacks (`BridgePermissionCallbacks`, `isBridgePermissionResponse`)
+- `src/bridge/bridgePointer.ts`: Remote control bridge: bridge pointer (`BridgePointer`, `getBridgePointerPath`)
+- `src/bridge/bridgeStatusUtil.ts`: Remote control bridge: bridge status util (`timestamp`, `abbreviateActivity`)
+- `src/bridge/bridgeUI.ts`: Remote control bridge: bridge UI (`createBridgeLogger`)
+- `src/bridge/capacityWake.ts`: Remote control bridge: capacity wake (`CapacityWake`, `createCapacityWake`)
+- `src/bridge/codeSessionApi.ts`: Remote control bridge: code session api (`createCodeSession`, `fetchRemoteCredentials`)
+- `src/bridge/createSession.ts`: Remote control bridge: create session (`createBridgeSession`, `getBridgeSession`)
+- `src/bridge/debugUtils.ts`: Remote control bridge: debug utils (`redactSecrets`, `debugTruncate`)
+- `src/bridge/envLessBridgeConfig.ts`: Remote control bridge: env less bridge config (`EnvLessBridgeConfig`, `getEnvLessBridgeConfig`)
+- `src/bridge/flushGate.ts`: Remote control bridge: flush gate (`FlushGate`)
+- `src/bridge/inboundAttachments.ts`: Remote control bridge: inbound attachments (`extractInboundAttachments`, `resolveInboundAttachments`)
+- `src/bridge/inboundMessages.ts`: Remote control bridge: inbound messages (`extractInboundMessageFields`, `normalizeImageBlocks`)
+- `src/bridge/initReplBridge.ts`: Remote control bridge: init repl bridge (`initReplBridge`, `InitBridgeOptions`)
+- `src/bridge/jwtUtils.ts`: Remote control bridge: jwt utils (`decodeJwtPayload`, `decodeJwtExpiry`)
+- `src/bridge/pollConfig.ts`: Remote control bridge: poll config (`getPollIntervalConfig`)
+- `src/bridge/pollConfigDefaults.ts`: Remote control bridge: poll config defaults (`PollIntervalConfig`, `DEFAULT_POLL_CONFIG`)
+- `src/bridge/remoteBridgeCore.ts`: Remote control bridge: remote bridge core (`initEnvLessBridgeCore`, `fetchRemoteCredentials`)
+- `src/bridge/replBridge.ts`: Remote control bridge: repl bridge (`initBridgeCore`, `ReplBridgeHandle`)
+- `src/bridge/replBridgeHandle.ts`: Remote control bridge: repl bridge handle (`setReplBridgeHandle`, `getReplBridgeHandle`)
+- `src/bridge/replBridgeTransport.ts`: Remote control bridge: repl bridge transport (`ReplBridgeTransport`, `createV1ReplTransport`)
+- `src/bridge/sessionIdCompat.ts`: Remote control bridge: session id compat (`setCseShimGate`, `toCompatSessionId`)
+- `src/bridge/sessionRunner.ts`: Remote control bridge: session runner (`safeFilenameId`, `createSessionSpawner`)
+- `src/bridge/trustedDevice.ts`: Remote control bridge: trusted device (`getTrustedDeviceToken`, `clearTrustedDeviceTokenCache`)
+- `src/bridge/types.ts`: Remote control bridge contracts: types (`DEFAULT_SESSION_TIMEOUT_MS`, `BRIDGE_LOGIN_INSTRUCTION`)
+- `src/bridge/workSecret.ts`: Remote control bridge: work secret (`decodeWorkSecret`, `buildSdkUrl`)
+
+#### src/buddy
+
+- `src/buddy/CompanionSprite.tsx`: Terminal companion: companion sprite (`CompanionSprite`, `companionReservedColumns`)
+- `src/buddy/companion.ts`: Terminal companion: companion (`rollWithSeed`, `companionUserId`)
+- `src/buddy/prompt.ts`: Terminal companion: prompt (`companionIntroText`, `getCompanionIntroAttachment`)
+- `src/buddy/sprites.ts`: Terminal companion: sprites (`renderSprite`, `spriteFrameCount`)
+- `src/buddy/types.ts`: Terminal companion contracts: types (`RARITIES`, `octopus`)
+- `src/buddy/useBuddyNotification.tsx`: Terminal companion: use buddy notification (`useBuddyNotification`, `isBuddyTeaserWindow`)
+
+#### src/cli
+
+- `src/cli/exit.ts`: CLI input and output: exit (`cliError`, `cliOk`)
+- `src/cli/handlers/agents.ts`: CLI input and output: agents (`agentsHandler`)
+- `src/cli/handlers/auth.ts`: CLI input and output: auth (`installOAuthTokens`, `authLogin`)
+- `src/cli/handlers/autoMode.ts`: CLI input and output: auto mode (`autoModeDefaultsHandler`, `autoModeConfigHandler`)
+- `src/cli/handlers/mcp.tsx`: CLI input and output: mcp (`mcpServeHandler`, `mcpRemoveHandler`)
+- `src/cli/handlers/pluginCommandConsent.ts`: CLI input and output: plugin command consent (`confirmDeclaredCommand`, `CommandConsentOptions`)
+- `src/cli/handlers/plugins.ts`: CLI input and output: plugins (`handleMarketplaceError`, `pluginValidateHandler`)
+- `src/cli/handlers/util.tsx`: CLI input and output: util (`setupTokenHandler`, `doctorHandler`)
+- `src/cli/ndjsonSafeStringify.ts`: CLI input and output: ndjson safe stringify (`ndjsonSafeStringify`)
+- `src/cli/print.ts`: Run headless requests and stream output or a final result
+- `src/cli/remoteIO.ts`: Adapt structured input and output to remote sessions
+- `src/cli/structuredIO.ts`: Decode structured input and correlate control messages with responses
+- `src/cli/transports/HybridTransport.ts`: CLI input and output: hybrid transport (`HybridTransport`)
+- `src/cli/transports/SSETransport.ts`: CLI input and output: SSE transport (`SSETransport`, `parseSSEFrames`)
+- `src/cli/transports/SerialBatchEventUploader.ts`: CLI input and output: serial batch event uploader (`SerialBatchEventUploader`, `RetryableError`)
+- `src/cli/transports/WebSocketTransport.ts`: CLI input and output: web socket transport (`WebSocketTransport`, `WebSocketTransportOptions`)
+- `src/cli/transports/WorkerStateUploader.ts`: CLI input and output: worker state uploader (`WorkerStateUploader`)
+- `src/cli/transports/ccrClient.ts`: CLI input and output: ccr client (`CCRClient`, `CCRInitError`)
+- `src/cli/transports/transportUtils.ts`: CLI input and output: transport utils (`getTransportForUrl`)
+- `src/cli/update.ts`: CLI input and output: update (`update`)
+
+#### src/commands
+
+- `src/commands/add-dir/add-dir.tsx`: Handle the add dir command
+- `src/commands/add-dir/index.ts`: Command definition: Add a new working directory
+- `src/commands/add-dir/validation.ts`: add dir command: validation (`validateDirectoryForWorkspace`, `addDirHelpMessage`)
+- `src/commands/advisor.ts`: Handle the advisor command
+- `src/commands/agents/agents.tsx`: Handle the agents command
+- `src/commands/agents/index.ts`: Command definition: Manage agent configurations
+- `src/commands/ant-trace/index.js`: Disabled command placeholder for ant-trace
+- `src/commands/autofix-pr/index.js`: Disabled command placeholder for autofix-pr
+- `src/commands/backfill-sessions/index.js`: Disabled command placeholder for backfill-sessions
+- `src/commands/branch/branch.ts`: Handle the branch command
+- `src/commands/branch/index.ts`: Command definition: Create a branch of the current conversation at this point
+- `src/commands/break-cache/index.js`: Disabled command placeholder for break-cache
+- `src/commands/bridge-kick.ts`: Handle the bridge kick command
+- `src/commands/bridge/bridge.tsx`: Handle the bridge command
+- `src/commands/bridge/index.ts`: Command definition: Connect this terminal for remote-control sessions
+- `src/commands/brief.ts`: Command handling: brief (`brief`)
+- `src/commands/btw/btw.tsx`: Handle the btw command
+- `src/commands/btw/index.ts`: Command definition: Ask a quick side question without interrupting the main conversation
+- `src/commands/bughunter/index.js`: Disabled command placeholder for bughunter
+- `src/commands/bye/bye.ts`: Handle the bye command
+- `src/commands/bye/index.ts`: Command definition: Disable hey voice conversation mode
+- `src/commands/children/children.tsx`: Handle the children command
+- `src/commands/children/index.ts`: Command definition: List the subagents of this session, running and finished, and open one
+- `src/commands/chrome/chrome.tsx`: Handle the chrome command
+- `src/commands/chrome/index.ts`: Command definition: Tau in Chrome (Beta) settings
+- `src/commands/clear/caches.ts`: clear command: caches (`clearSessionCaches`)
+- `src/commands/clear/clear.ts`: Handle the clear command
+- `src/commands/clear/conversation.ts`: clear command: conversation (`clearConversation`)
+- `src/commands/clear/index.ts`: Command definition: Clear conversation history and free up context
+- `src/commands/clone/clone.ts`: Handle the clone command
+- `src/commands/clone/index.ts`: Command definition: Duplicate the current conversation as a backup, then switch into the copy
+- `src/commands/color/color.ts`: Handle the color command
+- `src/commands/color/index.ts`: Command definition: Set the prompt bar color for this session
+- `src/commands/commit-push-pr.ts`: Command handling: commit push pr
+- `src/commands/commit.ts`: Command handling: commit
+- `src/commands/compact-settings/CompactSettings.tsx`: Command handling: compact settings (`CompactSettings`)
+- `src/commands/compact-settings/compact-settings.tsx`: Handle the compact settings command
+- `src/commands/compact-settings/index.ts`: Command definition: Configure when automatic compaction runs
+- `src/commands/compact/compact.ts`: Handle the compact command
+- `src/commands/compact/index.ts`: Command definition: Clear conversation history but keep a summary in context. Optional: /compact \[instructions for summarization\]
+- `src/commands/config/config.tsx`: Handle the config command
+- `src/commands/config/index.ts`: Command definition: Open config panel
+- `src/commands/context/context-noninteractive.ts`: Handle the context command
+- `src/commands/context/context.tsx`: Handle the context command
+- `src/commands/context/index.ts`: Command definition: Visualize current context usage as a colored grid
+- `src/commands/copy/copy.tsx`: Handle the copy command
+- `src/commands/copy/index.ts`: Command definition: Copy Tau's last response to clipboard (or /copy N for the Nth-latest)
+- `src/commands/corrections/corrections.ts`: Handle the corrections command
+- `src/commands/corrections/index.ts`: Command definition: Mine past sessions for command corrections and write them to CLAUDE.md
+- `src/commands/cost/cost.ts`: Handle the cost command
+- `src/commands/cost/index.ts`: Command definition: Show the total cost and duration of the current session
+- `src/commands/createMovedToPluginCommand.ts`: Command handling: create moved to plugin command (`createMovedToPluginCommand`)
+- `src/commands/ctx_viz/index.js`: Disabled command placeholder for ctx_viz
+- `src/commands/dangerously-skip-permissions/dangerously-skip-permissions.tsx`: Handle the dangerously skip permissions command
+- `src/commands/dangerously-skip-permissions/index.ts`: Declare the dangerously skip permissions command and its availability
+- `src/commands/debug-tool-call/index.js`: Disabled command placeholder for debug-tool-call
+- `src/commands/desktop/desktop.tsx`: Handle the desktop command
+- `src/commands/desktop/index.ts`: Command definition: Continue the current session in Tau Desktop
+- `src/commands/diff/diff.tsx`: Handle the diff command
+- `src/commands/diff/index.ts`: Command definition: View uncommitted changes and per-turn diffs
+- `src/commands/doctor/doctor.tsx`: Handle the doctor command
+- `src/commands/doctor/index.ts`: Command definition: Diagnose and verify your Tau installation and settings
+- `src/commands/effort/antigravityEffort.tsx`: effort command: antigravity effort (`AntigravityEffort`)
+- `src/commands/effort/effort.tsx`: Handle the effort command
+- `src/commands/effort/index.ts`: Command definition: Set effort level for model usage
+- `src/commands/env/index.js`: Disabled command placeholder for env
+- `src/commands/exit/exit.tsx`: Handle the exit command
+- `src/commands/exit/index.ts`: Command definition: Exit the REPL
+- `src/commands/export/export.tsx`: Handle the export command
+- `src/commands/export/index.ts`: Command definition: Export the current conversation to a file or clipboard
+- `src/commands/extra-usage/extra-usage-core.ts`: extra usage command: extra usage core (`runExtraUsage`)
+- `src/commands/extra-usage/extra-usage-noninteractive.ts`: Handle the extra usage command
+- `src/commands/extra-usage/extra-usage.tsx`: Handle the extra usage command
+- `src/commands/extra-usage/index.ts`: Command definition: Configure extra usage to keep working when limits are hit
+- `src/commands/fallback/FallbackWizard.tsx`: fallback command: fallback wizard (`FallbackWizard`)
+- `src/commands/fallback/fallback.tsx`: Handle the fallback command
+- `src/commands/fallback/index.ts`: Declare the fallback command and its availability
+- `src/commands/fast/fast.tsx`: Handle the fast command
+- `src/commands/fast/index.ts`: Declare the fast command and its availability
+- `src/commands/feedback/feedback.tsx`: Handle the feedback command
+- `src/commands/feedback/index.ts`: Command definition: Submit feedback about Tau
+- `src/commands/files/files.test.ts`: Test files: empty cache
+- `src/commands/files/files.ts`: Handle the files command
+- `src/commands/files/index.ts`: Command definition: List the files Tau currently counts as read
+- `src/commands/github/github-run.ts`: github command: github run
+- `src/commands/github/github.tsx`: Handle the github command
+- `src/commands/github/index.ts`: Command definition: GitHub repo manager, issue, pr, wrap, changelog, triage, release
+- `src/commands/github/prompts.ts`: github command: prompts (`buildIssuePrompt`, `buildPrPrompt`)
+- `src/commands/goal/GoalDialogs.tsx`: goal command: goal dialogs (`ReplaceGoalDialog`, `EditGoalDialog`)
+- `src/commands/goal/goal.ts`: Handle the goal command
+- `src/commands/goal/index.ts`: Command definition: Set a goal that auto-continues until a check command passes or a judge accepts it
+- `src/commands/good-claude/index.js`: Disabled command placeholder for good-claude
+- `src/commands/heapdump/heapdump.ts`: Handle the heapdump command
+- `src/commands/heapdump/index.ts`: Command definition: Dump the JS heap to ~/Desktop
+- `src/commands/help/help.tsx`: Handle the help command
+- `src/commands/help/index.ts`: Command definition: Show help and available commands
+- `src/commands/hey/hey.ts`: Handle the hey command
+- `src/commands/hey/index.ts`: Command definition: Enable hey mode (hold Space to speak, release to submit, /bye disables it)
+- `src/commands/history/history.ts`: Handle the history command
+- `src/commands/history/index.ts`: Command definition: Browse the conversation by message: what happened for each, with every edit as a diff
+- `src/commands/hooks/hooks.tsx`: Handle the hooks command
+- `src/commands/hooks/index.ts`: Command definition: View hook configurations for tool events
+- `src/commands/ide/ide.tsx`: Handle the ide command
+- `src/commands/ide/index.ts`: Command definition: Manage IDE integrations and show status
+- `src/commands/import/import.tsx`: Handle the import command
+- `src/commands/import/index.ts`: Command definition: Import a .jsonl session shared by another user and resume into it
+- `src/commands/init-verifiers.ts`: Command handling: init verifiers
+- `src/commands/init.ts`: Command handling: init
+- `src/commands/insights.ts`: Command handling: insights (`deduplicateSessionBranches`, `detectMultiClauding`)
+
+##### src/commands/install-github-app
+
+- `src/commands/install-github-app/ApiKeyStep.tsx`: install github app command: api key step (`ApiKeyStep`)
+- `src/commands/install-github-app/CheckExistingSecretStep.tsx`: install github app command: check existing secret step (`CheckExistingSecretStep`)
+- `src/commands/install-github-app/CheckGitHubStep.tsx`: install github app command: check git hub step (`CheckGitHubStep`)
+- `src/commands/install-github-app/ChooseRepoStep.tsx`: install github app command: choose repo step (`ChooseRepoStep`)
+- `src/commands/install-github-app/CreatingStep.tsx`: install github app command: creating step (`CreatingStep`)
+- `src/commands/install-github-app/ErrorStep.tsx`: install github app command: error step (`ErrorStep`)
+- `src/commands/install-github-app/ExistingWorkflowStep.tsx`: install github app command: existing workflow step (`ExistingWorkflowStep`)
+- `src/commands/install-github-app/InstallAppStep.tsx`: install github app command: install app step (`InstallAppStep`)
+- `src/commands/install-github-app/OAuthFlowStep.tsx`: install github app command: O auth flow step (`OAuthFlowStep`)
+- `src/commands/install-github-app/SuccessStep.tsx`: install github app command: success step (`SuccessStep`)
+- `src/commands/install-github-app/WarningsStep.tsx`: install github app command: warnings step (`WarningsStep`)
+- `src/commands/install-github-app/index.ts`: Command definition: Set up Tau GitHub Actions for a repository
+- `src/commands/install-github-app/install-github-app.tsx`: Handle the install github app command
+- `src/commands/install-github-app/setupGitHubActions.ts`: install github app command: setup git hub actions (`setupGitHubActions`)
+- `src/commands/install-slack-app/index.ts`: Command definition: Install the Tau Slack app
+- `src/commands/install-slack-app/install-slack-app.ts`: Handle the install slack app command
+- `src/commands/install.tsx`: Command handling: install (`install`, `Install`)
+- `src/commands/issue/index.js`: Disabled command placeholder for issue
+- `src/commands/keybindings/index.ts`: Command definition: Open or create your keybindings configuration file
+- `src/commands/keybindings/keybindings.ts`: Handle the keybindings command
+- `src/commands/lane/index.ts`: Command definition: Inspect native-lane routing. Usage: /lane \[status\|why &lt;model&gt;\|disable &lt;name&gt;\|enable &lt;name&gt;\]
+- `src/commands/lane/lane.ts`: Handle the lane command
+- `src/commands/learned/index.ts`: Command definition: Review and manage what Tau learns automatically
+- `src/commands/learned/learned-run.ts`: learned command: learned run
+- `src/commands/learned/learned.tsx`: Handle the learned command
+- `src/commands/learned/prompts.ts`: learned command: prompts (`isLearnedAction`, `buildLearnedPrompt`)
+- `src/commands/login/index.ts`: Command definition: Sign in with a provider
+- `src/commands/login/login.tsx`: Handle the login command
+- `src/commands/logout/index.ts`: Command definition: Sign out from a provider
+- `src/commands/logout/logout.tsx`: Handle the logout command
+- `src/commands/mascot/index.ts`: Command definition: Show or hide Tau's mascot above the prompt
+- `src/commands/mascot/mascot.ts`: Handle the mascot command
+- `src/commands/mcp/addCommand.ts`: mcp command: add command (`registerMcpAddCommand`)
+- `src/commands/mcp/index.ts`: Command definition: Manage MCP servers
+- `src/commands/mcp/mcp.tsx`: Handle the mcp command
+- `src/commands/mcp/xaaIdpCommand.ts`: mcp command: xaa idp command (`registerMcpXaaIdpCommand`)
+- `src/commands/memory/index.ts`: Command definition: Edit Tau memory files
+- `src/commands/memory/memory.tsx`: Handle the memory command
+- `src/commands/mobile/index.ts`: Command definition: Show QR code to download the Tau mobile app
+- `src/commands/mobile/mobile.tsx`: Handle the mobile command
+- `src/commands/mock-limits/index.js`: Disabled command placeholder for mock-limits
+- `src/commands/mode/index.ts`: Command definition: Switch Tau mode: cheap or normal
+- `src/commands/mode/mode.tsx`: Handle the mode command
+- `src/commands/model/index.ts`: Declare the model command and its availability
+- `src/commands/model/model.tsx`: Handle the model command
+- `src/commands/models/index.ts`: Declare the models command and its availability
+- `src/commands/models/models.tsx`: Handle the models command
+- `src/commands/oauth-refresh/index.js`: Disabled command placeholder for oauth-refresh
+- `src/commands/onboarding/index.js`: Disabled command placeholder for onboarding
+- `src/commands/output-style/index.ts`: Command definition: Deprecated: use /config to change output style
+- `src/commands/output-style/output-style.tsx`: Handle the output style command
+- `src/commands/passes/index.ts`: Declare the passes command and its availability
+- `src/commands/passes/passes.tsx`: Handle the passes command
+- `src/commands/peers/index.ts`: Command definition: Take tasks from an orchestrator session, or list the sessions that do
+- `src/commands/peers/peers.ts`: Handle the peers command
+- `src/commands/perf-issue/index.js`: Disabled command placeholder for perf-issue
+- `src/commands/permissions/index.ts`: Command definition: Manage allow &amp; deny tool permission rules
+- `src/commands/permissions/permissions.tsx`: Handle the permissions command
+- `src/commands/pin.ts`: Handle the pin command
+- `src/commands/plan/index.ts`: Command definition: Enable plan mode or view the current session plan
+- `src/commands/plan/plan.tsx`: Handle the plan command
+
+##### src/commands/plugin
+
+- `src/commands/plugin/AddMarketplace.tsx`: plugin command: add marketplace (`AddMarketplace`)
+- `src/commands/plugin/BrowseMarketplace.tsx`: plugin command: browse marketplace (`BrowseMarketplace`)
+- `src/commands/plugin/DiscoverPlugins.tsx`: plugin command: discover plugins (`DiscoverPlugins`)
+- `src/commands/plugin/ManageMarketplaces.tsx`: plugin command: manage marketplaces (`ManageMarketplaces`)
+- `src/commands/plugin/ManagePlugins.tsx`: plugin command: manage plugins (`ManagePlugins`, `filterManagedDisabledPlugins`)
+- `src/commands/plugin/PluginErrors.tsx`: plugin command: plugin errors (`formatErrorMessage`, `getErrorGuidance`)
+- `src/commands/plugin/PluginOptionsDialog.tsx`: plugin command: plugin options dialog (`PluginOptionsDialog`, `buildFinalValues`)
+- `src/commands/plugin/PluginOptionsFlow.tsx`: plugin command: plugin options flow (`PluginOptionsFlow`, `findPluginOptionsTarget`)
+- `src/commands/plugin/PluginSettings.tsx`: plugin command: plugin settings (`PluginSettings`)
+- `src/commands/plugin/PluginTrustWarning.tsx`: plugin command: plugin trust warning (`PluginTrustWarning`)
+- `src/commands/plugin/UnifiedInstalledCell.tsx`: plugin command: unified installed cell (`UnifiedInstalledCell`)
+- `src/commands/plugin/ValidatePlugin.tsx`: plugin command: validate plugin (`ValidatePlugin`)
+- `src/commands/plugin/index.tsx`: Command definition: Manage Tau plugins
+- `src/commands/plugin/parseArgs.ts`: plugin command: parse args (`parsePluginArgs`, `ParsedCommand`)
+- `src/commands/plugin/plugin.tsx`: Handle the plugin command
+- `src/commands/plugin/pluginDetailsHelpers.tsx`: plugin command: plugin details helpers (`extractGitHubRepo`, `buildPluginDetailsMenuOptions`)
+- `src/commands/plugin/usePagination.ts`: plugin command: use pagination (`usePagination`)
+- `src/commands/pr_comments/index.ts`: Command definition: Get comments from a GitHub pull request
+- `src/commands/privacy-settings/index.ts`: Command definition: View and update your privacy settings
+- `src/commands/privacy-settings/privacy-settings.tsx`: Handle the privacy settings command
+- `src/commands/provider/index.ts`: Command definition: Connect or disconnect AI providers (OpenAI, Gemini, OpenRouter, …)
+- `src/commands/provider/provider.tsx`: Handle the provider command
+- `src/commands/rate-limit-options/index.ts`: Command definition: Show options when rate limit is reached
+- `src/commands/rate-limit-options/rate-limit-options.tsx`: Handle the rate limit options command
+- `src/commands/release-notes/index.ts`: Command definition: View release notes
+- `src/commands/release-notes/release-notes.test.ts`: Test release notes: only the newest release is shown
+- `src/commands/release-notes/release-notes.ts`: Handle the release notes command
+- `src/commands/reload-plugins/index.ts`: Command definition: Activate pending plugin changes in the current session
+- `src/commands/reload-plugins/reload-plugins.ts`: Handle the reload plugins command
+- `src/commands/remote-env/index.ts`: Command definition: Configure the default remote environment for teleport sessions
+- `src/commands/remote-env/remote-env.tsx`: Handle the remote env command
+- `src/commands/remote-setup/api.ts`: remote setup command: api (`RedactedGithubToken`, `importGithubToken`)
+- `src/commands/remote-setup/index.ts`: Command definition: Setup Tau on the web (requires connecting your GitHub account)
+- `src/commands/remote-setup/remote-setup.tsx`: Handle the remote setup command
+- `src/commands/remote/index.ts`: Command definition: Continue this session from your phone, scan a QR to pair, remember it to skip the QR next time
+- `src/commands/remote/remote.tsx`: Handle the remote command
+- `src/commands/rename/generateSessionName.ts`: rename command: generate session name (`generateSessionName`)
+- `src/commands/rename/index.ts`: Command definition: Rename the current conversation
+- `src/commands/rename/rename.ts`: Handle the rename command
+- `src/commands/report/antigravityReport.test.ts`: Test antigravity report: routes every Antigravity model, Gemini and Claude alike
+- `src/commands/report/antigravityReport.ts`: report command: antigravity report (`usesAntigravityReportPath`, `antigravityReportAttemptBudget`)
+- `src/commands/report/index.ts`: Command definition: Generate a readable final session report
+- `src/commands/report/presentation.ts`: report command: presentation (`buildBoundedReportContext`, `buildReportPrompt`)
+- `src/commands/report/report.test.ts`: Test report behavior
+- `src/commands/report/report.ts`: Handle the report command
+- `src/commands/report/report_cache_safety.test.ts`: Test report cache safety: threading querySource cannot change chat padding
+- `src/commands/reset-limits/index.js`: Disabled command placeholder for reset-limits
+- `src/commands/resume/index.ts`: Command definition: Resume a previous conversation
+- `src/commands/resume/resume.tsx`: Handle the resume command
+- `src/commands/review.ts`: Command handling: review (`review`, `ultrareview`)
+- `src/commands/review/UltrareviewOverageDialog.tsx`: review command: ultrareview overage dialog (`UltrareviewOverageDialog`)
+- `src/commands/review/reviewRemote.ts`: review command: review remote (`confirmOverage`, `checkOverageGate`)
+- `src/commands/review/ultrareviewCommand.tsx`: Handle the review command
+- `src/commands/review/ultrareviewEnabled.ts`: review command: ultrareview enabled (`isUltrareviewEnabled`)
+- `src/commands/rewind/index.ts`: Command definition: Restore the code and/or conversation to a previous point
+- `src/commands/rewind/rewind.ts`: Handle the rewind command
+- `src/commands/safetest/index.ts`: Command definition: Run a file inside a disposable E2B security sandbox
+- `src/commands/safetest/safetest.ts`: Handle the safetest command
+- `src/commands/sandbox-toggle/index.ts`: Declare the sandbox toggle command and its availability
+- `src/commands/sandbox-toggle/sandbox-toggle.tsx`: Handle the sandbox toggle command
+- `src/commands/security-review.ts`: Command handling: security review
+- `src/commands/session/index.ts`: Command definition: Show remote session URL and QR code
+- `src/commands/session/session.tsx`: Handle the session command
+- `src/commands/share/index.js`: Disabled command placeholder for share
+- `src/commands/skills/index.ts`: Command definition: List available skills
+- `src/commands/skills/skills.tsx`: Handle the skills command
+- `src/commands/statistics/index.ts`: Command definition: Show current session statistics
+- `src/commands/statistics/model_usage_display.ts`: statistics command: model usage display (`modelUsageForStatisticsDisplay`, `StatisticsModelStats`)
+- `src/commands/statistics/statistics-dialog.tsx`: Handle the statistics command
+- `src/commands/statistics/statistics.ts`: Handle the statistics command
+- `src/commands/statistics/statistics_gemini_cache.test.ts`: Test statistics gemini cache: Antigravity Gemini low-hit input is already uncached
+- `src/commands/statistics/statistics_response_usage.test.ts`: Test statistics response usage: final normalized tuple replaces total-input streaming snapshots
+- `src/commands/stats/index.ts`: Command definition: Show your Tau usage statistics and activity
+- `src/commands/stats/stats.tsx`: Handle the stats command
+- `src/commands/status/index.ts`: Command definition: Show Tau status including version, model, account, API connectivity, and tool statuses
+- `src/commands/status/status.tsx`: Handle the status command
+- `src/commands/statusline.tsx`: Command handling: statusline (`statusline`)
+- `src/commands/stickers/index.ts`: Command definition: Order Tau stickers
+- `src/commands/stickers/stickers.ts`: Handle the stickers command
+- `src/commands/summary/index.js`: Disabled command placeholder for summary
+- `src/commands/surf/SurfStatus.tsx`: surf command: surf status (`showSurfStatus`)
+- `src/commands/surf/SurfWizard.tsx`: surf command: surf wizard (`SurfWizard`)
+- `src/commands/surf/index.ts`: Declare the surf command and its availability
+- `src/commands/surf/surf.tsx`: Handle the surf command
+- `src/commands/tag/index.ts`: Command definition: Toggle a searchable tag on the current session
+- `src/commands/tag/tag.tsx`: Handle the tag command
+- `src/commands/tasks/index.ts`: Command definition: List and manage background tasks
+- `src/commands/tasks/tasks.tsx`: Handle the tasks command
+- `src/commands/teleport/index.js`: Disabled command placeholder for teleport
+- `src/commands/terminalSetup/index.ts`: Declare the terminal setup command and its availability
+- `src/commands/terminalSetup/terminalSetup.tsx`: Handle the terminal setup command
+- `src/commands/theme/index.ts`: Command definition: Change the theme
+- `src/commands/theme/theme.tsx`: Handle the theme command
+- `src/commands/thinkback-play/index.ts`: Command definition: Play the thinkback animation
+- `src/commands/thinkback-play/thinkback-play.ts`: Handle the thinkback play command
+- `src/commands/thinkback/index.ts`: Command definition: Your 2025 Tau Year in Review
+- `src/commands/thinkback/thinkback.tsx`: Handle the thinkback command
+- `src/commands/thinking/index.ts`: Command definition: Toggle thinking mode for supported models
+- `src/commands/thinking/thinking.tsx`: Handle the thinking command
+- `src/commands/tools/index.ts`: Command definition: Interactively turn optional prebuilt tools on or off
+- `src/commands/tools/tools.tsx`: Handle the tools command
+- `src/commands/tree/index.ts`: Command definition: Navigate the cross-session fork tree for this project
+- `src/commands/tree/tree.tsx`: Handle the tree command
+- `src/commands/ultraplan.tsx`: Handle the ultraplan command
+- `src/commands/upgrade/index.ts`: Command definition: Upgrade to Max for higher rate limits and more Opus
+- `src/commands/upgrade/upgrade.tsx`: Handle the upgrade command
+- `src/commands/usage/index.ts`: Command definition: Show provider usage and billing
+- `src/commands/usage/usage.tsx`: Handle the usage command
+- `src/commands/version.ts`: Handle the version command
+- `src/commands/vim/index.ts`: Command definition: Toggle between Vim and Normal editing modes
+- `src/commands/vim/vim.ts`: Handle the vim command
+- `src/commands/vision-model/index.ts`: Declare the vision model command and its availability
+- `src/commands/vision-model/vision-model.tsx`: Handle the vision model command
+- `src/commands/whatsapp/index.ts`: Command definition: Chat with Tau via WhatsApp (on/off/login)
+- `src/commands/whatsapp/whatsapp.tsx`: Handle the whatsapp command
+
+#### src/components
+
+- `src/components/AgentProgressLine.tsx`: Render agent progress line
+- `src/components/App.tsx`: Render app
+- `src/components/ApproveApiKey.tsx`: Render approve api key
+- `src/components/AutoModeOptInDialog.tsx`: Render auto mode opt in dialog (`AutoModeOptInDialog`, `AUTO_MODE_DESCRIPTION`)
+- `src/components/AutoUpdater.tsx`: Render auto updater
+- `src/components/AutoUpdaterWrapper.tsx`: Render auto updater wrapper
+- `src/components/AwsAuthStatusBox.tsx`: Render aws auth status box
+- `src/components/BaseTextInput.tsx`: Render base text input
+- `src/components/BashModeProgress.tsx`: Render bash mode progress
+- `src/components/BashSetupDialog.tsx`: Render bash setup dialog (`BashSetupDialog`, `shouldShowBashSetup`)
+- `src/components/BridgeDialog.tsx`: Render bridge dialog
+- `src/components/BypassPermissionsModeDialog.tsx`: Render bypass permissions mode dialog
+- `src/components/ChannelDowngradeDialog.tsx`: Render channel downgrade dialog (`ChannelDowngradeDialog`, `ChannelDowngradeChoice`)
+- `src/components/ClaudeCodeHint/PluginHintMenu.tsx`: Terminal UI: plugin hint menu
+- `src/components/ClaudeInChromeOnboarding.tsx`: Render claude in chrome onboarding
+- `src/components/ClaudeMdExternalIncludesDialog.tsx`: Render claude md external includes dialog
+- `src/components/ClickableImageRef.tsx`: Render clickable image ref
+- `src/components/CompactSummary.tsx`: Render compact summary
+- `src/components/ConfigurableShortcutHint.tsx`: Render configurable shortcut hint
+- `src/components/ConsoleOAuthFlow.tsx`: Render console O auth flow
+- `src/components/ContextSuggestions.tsx`: Render context suggestions
+- `src/components/ContextVisualization.tsx`: Render context visualization
+- `src/components/CoordinatorAgentStatus.tsx`: Render coordinator agent status (`getVisibleAgentTasks`, `CoordinatorTaskPanel`)
+- `src/components/CostThresholdDialog.tsx`: Render cost threshold dialog
+- `src/components/CtrlOToExpand.tsx`: Render ctrl O to expand (`CtrlOToExpand`, `ctrlOToExpand`)
+- `src/components/CustomSelect/SelectMulti.tsx`: Terminal UI: select multi (`SelectMulti`, `SelectMultiProps`)
+- `src/components/CustomSelect/index.ts`: CustomSelect UI: public exports (`OptionWithDescription`)
+- `src/components/CustomSelect/option-map.ts`: Terminal UI: option map
+- `src/components/CustomSelect/select-input-option.tsx`: Terminal UI: select input option
+- `src/components/CustomSelect/select-option.tsx`: Terminal UI: select option (`SelectOption`, `SelectOptionProps`)
+- `src/components/CustomSelect/select.tsx`: Terminal UI: select (`Select`, `OptionWithDescription`)
+- `src/components/CustomSelect/use-multi-select-state.ts`: Terminal UI: use multi select state (`useMultiSelectState`, `UseMultiSelectStateProps`)
+- `src/components/CustomSelect/use-select-input.ts`: Terminal UI: use select input (`useSelectInput`, `UseSelectProps`)
+- `src/components/CustomSelect/use-select-navigation.ts`: Terminal UI: use select navigation (`useSelectNavigation`, `UseSelectNavigationProps`)
+- `src/components/CustomSelect/use-select-state.ts`: Terminal UI: use select state (`useSelectState`, `UseSelectStateProps`)
+- `src/components/DesktopHandoff.tsx`: Render desktop handoff (`DesktopHandoff`, `getDownloadUrl`)
+- `src/components/DesktopUpsell/DesktopUpsellStartup.tsx`: Terminal UI: desktop upsell startup (`DesktopUpsellStartup`, `getDesktopUpsellConfig`)
+- `src/components/DevBar.tsx`: Render dev bar
+- `src/components/DevChannelsDialog.tsx`: Render dev channels dialog
+- `src/components/DiagnosticsDisplay.tsx`: Render diagnostics display
+- `src/components/EffortCallout.tsx`: Render effort callout (`EffortCallout`, `shouldShowEffortCallout`)
+- `src/components/EffortIndicator.ts`: Terminal UI: effort indicator (`getEffortNotificationText`, `effortLevelToSymbol`)
+- `src/components/ExitFlow.tsx`: Render exit flow
+- `src/components/ExportDialog.tsx`: Render export dialog
+- `src/components/FallbackToolUseErrorMessage.test.ts`: Test fallback tool use error message: shows tool name and missing field without schema dump
+- `src/components/FallbackToolUseErrorMessage.tsx`: Render fallback tool use error message
+- `src/components/FallbackToolUseRejectedMessage.tsx`: Render fallback tool use rejected message
+- `src/components/FastIcon.tsx`: Render fast icon (`FastIcon`, `getFastIconString`)
+- `src/components/Feedback.tsx`: Render feedback (`Feedback`, `redactSensitiveInfo`)
+- `src/components/FeedbackSurvey/FeedbackSurvey.tsx`: Terminal UI: feedback survey
+- `src/components/FeedbackSurvey/FeedbackSurveyView.tsx`: Terminal UI: feedback survey view (`FeedbackSurveyView`, `isValidResponseInput`)
+- `src/components/FeedbackSurvey/TranscriptSharePrompt.tsx`: Terminal UI: transcript share prompt (`TranscriptSharePrompt`, `TranscriptShareResponse`)
+- `src/components/FeedbackSurvey/submitTranscriptShare.ts`: Terminal UI: submit transcript share (`submitTranscriptShare`, `TranscriptShareTrigger`)
+- `src/components/FeedbackSurvey/useDebouncedDigitInput.ts`: Terminal UI: use debounced digit input
+- `src/components/FeedbackSurvey/useFeedbackSurvey.tsx`: Terminal UI: use feedback survey
+- `src/components/FeedbackSurvey/useMemorySurvey.tsx`: Terminal UI: use memory survey
+- `src/components/FeedbackSurvey/usePostCompactSurvey.tsx`: Terminal UI: use post compact survey
+- `src/components/FeedbackSurvey/useSurveyState.tsx`: Terminal UI: use survey state
+- `src/components/FileEditToolDiff.tsx`: Render file edit tool diff
+- `src/components/FileEditToolUpdatedMessage.tsx`: Render file edit tool updated message
+- `src/components/FileEditToolUseRejectedMessage.tsx`: Render file edit tool use rejected message
+- `src/components/FilePathLink.tsx`: Render file path link
+- `src/components/FirstRunProviderSetup.tsx`: Render first run provider setup (`FirstRunProviderSetup`, `hasAnyAuthConfigured`)
+- `src/components/FullscreenLayout.tsx`: Render fullscreen layout (`FullscreenLayout`, `useUnseenDivider`)
+- `src/components/GlobalSearchDialog.tsx`: Render global search dialog (`GlobalSearchDialog`, `parseRipgrepLine`)
+- `src/components/HelpV2/Commands.tsx`: Terminal UI: commands
+- `src/components/HelpV2/General.tsx`: Terminal UI: general
+- `src/components/HelpV2/HelpV2.tsx`: Terminal UI: help V2
+- `src/components/HighlightedCode.tsx`: Render highlighted code
+- `src/components/HighlightedCode/Fallback.tsx`: Terminal UI: fallback (`HighlightedCodeFallback`)
+- `src/components/HistorySearchDialog.tsx`: Render history search dialog
+- `src/components/IdeAutoConnectDialog.tsx`: Render ide auto connect dialog (`IdeAutoConnectDialog`, `shouldShowAutoConnectDialog`)
+- `src/components/IdeOnboardingDialog.tsx`: Render ide onboarding dialog (`IdeOnboardingDialog`, `hasIdeOnboardingDialogBeenShown`)
+- `src/components/IdeStatusIndicator.tsx`: Render ide status indicator
+- `src/components/IdleReturnDialog.tsx`: Render idle return dialog
+- `src/components/InlineImage.tsx`: Render inline image (`InlineImage`, `collectNotebookImages`)
+- `src/components/InterruptedByUser.tsx`: Render interrupted by user
+- `src/components/InvalidConfigDialog.tsx`: Render invalid config dialog (`showInvalidConfigDialog`, `InvalidConfigDialog`)
+- `src/components/InvalidSettingsDialog.tsx`: Render invalid settings dialog
+- `src/components/KeybindingWarnings.tsx`: Render keybinding warnings
+- `src/components/LanguagePicker.tsx`: Render language picker
+- `src/components/LiveVoiceIndicator.tsx`: Render live voice indicator
+- `src/components/LogSelector.tsx`: Render log selector (`LogSelector`, `LogSelectorProps`)
+
+##### src/components/LogoV2
+
+- `src/components/LogoV2/AnimatedAsterisk.tsx`: Terminal UI: animated asterisk
+- `src/components/LogoV2/AnimatedClawd.tsx`: Terminal UI: animated clawd
+- `src/components/LogoV2/ChannelsNotice.tsx`: Terminal UI: channels notice
+- `src/components/LogoV2/Clawd.tsx`: Terminal UI: clawd (`Clawd`, `ClawdPose`)
+- `src/components/LogoV2/CondensedLogo.tsx`: Terminal UI: condensed logo
+- `src/components/LogoV2/EmergencyTip.tsx`: Terminal UI: emergency tip
+- `src/components/LogoV2/Feed.tsx`: Terminal UI: feed (`Feed`, `calculateFeedWidth`)
+- `src/components/LogoV2/FeedColumn.tsx`: Terminal UI: feed column
+- `src/components/LogoV2/GuestPassesUpsell.tsx`: Terminal UI: guest passes upsell (`GuestPassesUpsell`, `useShowGuestPassesUpsell`)
+- `src/components/LogoV2/LogoV2.tsx`: Terminal UI: logo V2
+- `src/components/LogoV2/Opus1mMergeNotice.tsx`: Terminal UI: opus1m merge notice (`Opus1mMergeNotice`, `shouldShowOpus1mMergeNotice`)
+- `src/components/LogoV2/OverageCreditUpsell.tsx`: Terminal UI: overage credit upsell (`OverageCreditUpsell`, `isEligibleForOverageCreditGrant`)
+- `src/components/LogoV2/WelcomeV2.tsx`: Terminal UI: welcome V2
+- `src/components/LogoV2/feedConfigs.tsx`: Terminal UI: feed configs (`createRecentActivityFeed`, `createWhatsNewFeed`)
+- `src/components/LspIndexingBar.tsx`: Render lsp indexing bar
+- `src/components/LspRecommendation/LspRecommendationMenu.tsx`: Terminal UI: lsp recommendation menu
+- `src/components/MCPServerApprovalDialog.tsx`: Render MCP server approval dialog
+- `src/components/MCPServerDesktopImportDialog.tsx`: Render MCP server desktop import dialog
+- `src/components/MCPServerDialogCopy.tsx`: Render MCP server dialog copy
+- `src/components/MCPServerMultiselectDialog.tsx`: Render MCP server multiselect dialog
+- `src/components/ManagedSettingsSecurityDialog/ManagedSettingsSecurityDialog.tsx`: Terminal UI: managed settings security dialog
+- `src/components/ManagedSettingsSecurityDialog/utils.ts`: ManagedSettingsSecurityDialog UI: utils (`extractDangerousSettings`, `hasDangerousSettings`)
+- `src/components/Markdown.tsx`: Render markdown (`Markdown`, `StreamingMarkdown`)
+- `src/components/MarkdownBlocks.tsx`: Render markdown blocks (`MarkdownCodeBlock`, `MarkdownTableBlock`)
+- `src/components/MarkdownCopyAction.tsx`: Render markdown copy action (`MarkdownButton`, `CopyAction`)
+- `src/components/MarkdownTable.tsx`: Render markdown table
+- `src/components/MemoryUsageIndicator.tsx`: Render memory usage indicator
+- `src/components/MermaidDiagram.tsx`: Render mermaid diagram (`MermaidDiagram`, `MermaidDiagramsContext`)
+- `src/components/Message.tsx`: Render message (`hasThinkingContent`, `areMessagePropsEqual`)
+- `src/components/MessageModel.tsx`: Render message model
+- `src/components/MessageResponse.tsx`: Render message response
+- `src/components/MessageRow.tsx`: Render message row (`hasContentAfterIndex`, `isMessageStreaming`)
+- `src/components/MessageSelector.tsx`: Render message selector (`MessageSelector`, `turnHasUnpatchedWrites`)
+- `src/components/MessageTimestamp.tsx`: Render message timestamp
+- `src/components/Messages.tsx`: Render messages (`filterForBriefTool`, `dropTextInBriefTurns`)
+- `src/components/MinimalWelcome.tsx`: Render minimal welcome
+- `src/components/ModelPicker.tsx`: Render model picker
+- `src/components/NativeAutoUpdater.tsx`: Render native auto updater
+- `src/components/NimModelPicker.tsx`: Render nim model picker
+- `src/components/NotebookEditToolUseRejectedMessage.tsx`: Render notebook edit tool use rejected message
+- `src/components/OffscreenFreeze.tsx`: Render offscreen freeze
+- `src/components/Onboarding.tsx`: Render onboarding
+- `src/components/OutputStylePicker.tsx`: Render output style picker (`OutputStylePicker`, `OutputStylePickerProps`)
+- `src/components/PackageManagerAutoUpdater.tsx`: Render package manager auto updater
+- `src/components/Passes/Passes.tsx`: Terminal UI: passes
+- `src/components/PrBadge.tsx`: Render pr badge
+- `src/components/PressEnterToContinue.tsx`: Render press enter to continue
+
+##### src/components/PromptInput
+
+- `src/components/PromptInput/HistorySearchInput.tsx`: Terminal UI: history search input
+- `src/components/PromptInput/IssueFlagBanner.tsx`: Terminal UI: issue flag banner
+- `src/components/PromptInput/Notifications.tsx`: Terminal UI: notifications (`Notifications`, `FOOTER_TEMPORARY_STATUS_TIMEOUT`)
+- `src/components/PromptInput/PeerRoleBadge.tsx`: Terminal UI: peer role badge
+- `src/components/PromptInput/PromptInput.tsx`: Terminal UI: prompt input
+- `src/components/PromptInput/PromptInputFooter.tsx`: Terminal UI: prompt input footer
+- `src/components/PromptInput/PromptInputFooterLeftSide.tsx`: Terminal UI: prompt input footer left side
+- `src/components/PromptInput/PromptInputFooterSuggestions.tsx`: Terminal UI: prompt input footer suggestions (`PromptInputFooterSuggestions`, `SuggestionItem`)
+- `src/components/PromptInput/PromptInputFrame.tsx`: Terminal UI: prompt input frame (`PromptInputFrame`, `promptTextColumns`)
+- `src/components/PromptInput/PromptInputHelpMenu.tsx`: Terminal UI: prompt input help menu
+- `src/components/PromptInput/PromptInputModeIndicator.tsx`: Terminal UI: prompt input mode indicator (`PromptInputModeIndicator`, `PROMPT_POINTER`)
+- `src/components/PromptInput/PromptInputQueuedCommands.tsx`: Terminal UI: prompt input queued commands
+- `src/components/PromptInput/PromptInputStashNotice.tsx`: Terminal UI: prompt input stash notice
+- `src/components/PromptInput/PromptInputStatusBar.tsx`: Terminal UI: prompt input status bar
+- `src/components/PromptInput/SandboxPromptFooterHint.tsx`: Terminal UI: sandbox prompt footer hint
+- `src/components/PromptInput/ShimmeredInput.tsx`: Terminal UI: shimmered input (`HighlightedInput`)
+- `src/components/PromptInput/inputModes.test.ts`: Test input modes: isHiddenBashInput
+- `src/components/PromptInput/inputModes.ts`: Terminal UI: input modes (`prependModeCharacterToInput`, `getModeFromInput`)
+- `src/components/PromptInput/inputPaste.ts`: Terminal UI: input paste (`maybeTruncateMessageForInput`, `maybeTruncateInput`)
+- `src/components/PromptInput/sessionStatus.test.ts`: Test session status: collapses the home directory and its descendants
+- `src/components/PromptInput/sessionStatus.ts`: Terminal UI: session status (`formatTokenCount`, `shortenSessionCwd`)
+- `src/components/PromptInput/useMaybeTruncateInput.ts`: Terminal UI: use maybe truncate input
+- `src/components/PromptInput/usePromptInputPlaceholder.ts`: Terminal UI: use prompt input placeholder
+- `src/components/PromptInput/useShowFastIconHint.ts`: Terminal UI: use show fast icon hint
+- `src/components/PromptInput/useSwarmBanner.ts`: Terminal UI: use swarm banner
+- `src/components/PromptInput/utils.ts`: PromptInput UI: utils (`isVimModeEnabled`, `getNewlineInstructions`)
+- `src/components/ProviderLoginFlow.tsx`: Render provider login flow
+- `src/components/ProviderModelPicker.tsx`: Render provider model picker (`ProviderModelPicker`, `getProviderStatusLabel`)
+- `src/components/QuickOpenDialog.tsx`: Render quick open dialog
+- `src/components/RefreshableDialog.tsx`: Render refreshable dialog
+- `src/components/RemoteCallout.tsx`: Render remote callout (`RemoteCallout`, `shouldShowRemoteCallout`)
+- `src/components/RemoteEnvironmentDialog.tsx`: Render remote environment dialog
+- `src/components/ResumeTask.tsx`: Render resume task
+- `src/components/SandboxViolationExpandedView.tsx`: Render sandbox violation expanded view
+- `src/components/ScrollKeybindingHandler.tsx`: Render scroll keybinding handler (`ScrollKeybindingHandler`, `shouldClearSelectionOnKey`)
+- `src/components/SearchBox.tsx`: Render search box
+- `src/components/SentryErrorBoundary.ts`: Terminal UI: sentry error boundary
+- `src/components/SessionBackgroundHint.tsx`: Render session background hint
+- `src/components/SessionPreview.tsx`: Render session preview
+- `src/components/SessionTreeDialog.tsx`: Render session tree dialog
+- `src/components/Settings/Config.tsx`: Terminal UI: settings config
+- `src/components/Settings/Settings.tsx`: Terminal UI: settings
+- `src/components/Settings/Status.tsx`: Terminal UI: status (`Status`, `buildDiagnostics`)
+- `src/components/Settings/Usage.tsx`: Terminal UI: usage
+- `src/components/ShowInIDEPrompt.tsx`: Render show in IDE prompt
+- `src/components/SkillImprovementSurvey.tsx`: Render skill improvement survey
+- `src/components/Spinner.tsx`: Render spinner (`Spinner`, `SpinnerWithVerb`)
+
+##### src/components/Spinner
+
+- `src/components/Spinner/FlashingChar.tsx`: Terminal UI: flashing char
+- `src/components/Spinner/GlimmerMessage.tsx`: Terminal UI: glimmer message
+- `src/components/Spinner/ShimmerChar.tsx`: Terminal UI: shimmer char
+- `src/components/Spinner/SpinnerAnimationRow.tsx`: Terminal UI: spinner animation row (`SpinnerAnimationRow`, `SpinnerAnimationRowProps`)
+- `src/components/Spinner/SpinnerGlyph.tsx`: Terminal UI: spinner glyph
+- `src/components/Spinner/SubagentSpinnerLine.tsx`: Terminal UI: subagent spinner line
+- `src/components/Spinner/TeammateSpinnerLine.tsx`: Terminal UI: teammate spinner line
+- `src/components/Spinner/TeammateSpinnerTree.tsx`: Terminal UI: teammate spinner tree
+- `src/components/Spinner/index.ts`: Spinner UI: public exports (`FlashingChar`, `GlimmerMessage`)
+- `src/components/Spinner/teammateSelectHint.ts`: Terminal UI: teammate select hint
+- `src/components/Spinner/useShimmerAnimation.ts`: Terminal UI: use shimmer animation
+- `src/components/Spinner/useStalledAnimation.ts`: Terminal UI: use stalled animation
+- `src/components/Spinner/utils.ts`: Spinner UI: utils (`getDefaultCharacters`, `interpolateColor`)
+- `src/components/SpinnerVerbsPicker.tsx`: Render spinner verbs picker
+- `src/components/StartupScreen.ts`: Terminal UI: startup screen (`printStartupScreen`)
+- `src/components/Stats.tsx`: Render stats
+- `src/components/StatusLine.tsx`: Render status line (`statusLineShouldDisplay`, `sessionStatusBarShouldDisplay`)
+- `src/components/StatusNotices.tsx`: Render status notices
+- `src/components/StructuredDiff.tsx`: Render structured diff (`renderHunkRows`, `StructuredDiff`)
+- `src/components/StructuredDiff/Fallback.tsx`: Terminal UI: fallback (`StructuredDiffFallback`, `transformLinesToObjects`)
+- `src/components/StructuredDiff/colorDiff.ts`: Terminal UI: color diff (`getColorModuleUnavailableReason`, `expectColorDiff`)
+- `src/components/StructuredDiffList.tsx`: Render structured diff list
+- `src/components/SubagentModelPicker.tsx`: Render subagent model picker
+- `src/components/TagTabs.tsx`: Render tag tabs
+- `src/components/TaskListV2.tsx`: Render task list V2
+- `src/components/TauMascot/TauMascot.tsx`: Terminal UI: tau mascot (`mascotHiddenReason`, `TauMascot`)
+- `src/components/TauMascot/art.ts`: Terminal UI: art (`mascotPalette`, `poseKey`)
+- `src/components/TauMascot/enabled.ts`: Terminal UI: enabled (`isMascotEnabled`, `setMascotEnabled`)
+- `src/components/TauMascot/mascot.test.ts`: Test mascot: every row of every pose fits its track and keeps the band 8 rows tall
+- `src/components/TauMascot/motion.ts`: Terminal UI: motion (`initialMascotState`, `placeOnTrack`)
+- `src/components/TeammateViewHeader.tsx`: Render teammate view header
+- `src/components/TeleportError.tsx`: Render teleport error (`TeleportError`, `getTeleportErrors`)
+- `src/components/TeleportProgress.tsx`: Render teleport progress (`TeleportProgress`, `teleportWithProgress`)
+- `src/components/TeleportRepoMismatchDialog.tsx`: Render teleport repo mismatch dialog
+- `src/components/TeleportResumeWrapper.tsx`: Render teleport resume wrapper
+- `src/components/TeleportStash.tsx`: Render teleport stash
+- `src/components/TextInput.tsx`: Render text input
+- `src/components/ThemePicker.tsx`: Render theme picker (`ThemePicker`, `ThemePickerProps`)
+- `src/components/ThinkingToggle.tsx`: Render thinking toggle
+- `src/components/TokenWarning.tsx`: Render token warning
+- `src/components/ToolRendererContent.tsx`: Render tool renderer content
+- `src/components/ToolUseLoader.tsx`: Render tool use loader
+- `src/components/TrustDialog/TrustDialog.tsx`: Terminal UI: trust dialog
+- `src/components/TrustDialog/utils.ts`: TrustDialog UI: utils (`getHooksSources`, `getBashPermissionSources`)
+- `src/components/ValidationErrorsList.tsx`: Render validation errors list
+- `src/components/VimTextInput.tsx`: Render vim text input
+- `src/components/VirtualMessageList.tsx`: Render virtual message list (`VirtualMessageList`, `StickyPrompt`)
+- `src/components/WorkflowMultiselectDialog.tsx`: Render workflow multiselect dialog
+- `src/components/WorktreeExitDialog.tsx`: Render worktree exit dialog
+
+##### src/components/agents
+
+- `src/components/agents/AgentDetail.tsx`: Terminal UI: agent detail
+- `src/components/agents/AgentEditor.tsx`: Terminal UI: agent editor
+- `src/components/agents/AgentNavigationFooter.tsx`: Terminal UI: agent navigation footer
+- `src/components/agents/AgentsList.tsx`: Terminal UI: agents list
+- `src/components/agents/AgentsMenu.tsx`: Terminal UI: agents menu
+- `src/components/agents/ColorPicker.tsx`: Terminal UI: color picker
+- `src/components/agents/ModelSelector.tsx`: Terminal UI: model selector
+- `src/components/agents/ToolSelector.tsx`: Terminal UI: tool selector
+- `src/components/agents/agentFileUtils.test.ts`: Test agent file utils: serializes a provider and exact model in frontmatter
+- `src/components/agents/agentFileUtils.ts`: Terminal UI: agent file utils (`getNewAgentFilePath`, `getActualAgentFilePath`)
+- `src/components/agents/agentMarkdown.ts`: Terminal UI: agent markdown (`formatAgentAsMarkdown`)
+- `src/components/agents/generateAgent.ts`: Terminal UI: generate agent
+- `src/components/agents/new-agent-creation/CreateAgentWizard.tsx`: Terminal UI: create agent wizard
+- `src/components/agents/new-agent-creation/types.ts`: agents UI contracts: new agent creation types (`AgentWizardData`)
+- `src/components/agents/new-agent-creation/wizard-steps/ColorStep.tsx`: Terminal UI: color step
+- `src/components/agents/new-agent-creation/wizard-steps/ConfirmStep.tsx`: Terminal UI: confirm step
+- `src/components/agents/new-agent-creation/wizard-steps/ConfirmStepWrapper.tsx`: Terminal UI: confirm step wrapper
+- `src/components/agents/new-agent-creation/wizard-steps/DescriptionStep.tsx`: Terminal UI: description step
+- `src/components/agents/new-agent-creation/wizard-steps/GenerateStep.tsx`: Terminal UI: generate step
+- `src/components/agents/new-agent-creation/wizard-steps/LocationStep.tsx`: Terminal UI: location step
+- `src/components/agents/new-agent-creation/wizard-steps/MemoryStep.tsx`: Terminal UI: memory step
+- `src/components/agents/new-agent-creation/wizard-steps/MethodStep.tsx`: Terminal UI: method step
+- `src/components/agents/new-agent-creation/wizard-steps/ModelStep.tsx`: Terminal UI: model step
+- `src/components/agents/new-agent-creation/wizard-steps/PromptStep.tsx`: Terminal UI: prompt step
+- `src/components/agents/new-agent-creation/wizard-steps/ToolsStep.tsx`: Terminal UI: tools step
+- `src/components/agents/new-agent-creation/wizard-steps/TypeStep.tsx`: Terminal UI: type step
+- `src/components/agents/types.ts`: agents UI contracts: types (`AGENT_PATHS`, `ModeState`)
+- `src/components/agents/utils.ts`: agents UI: utils (`getAgentSourceDisplayName`)
+- `src/components/agents/validateAgent.ts`: Terminal UI: validate agent (`validateAgent`, `validateAgentType`)
+
+##### src/components/design-system
+
+- `src/components/design-system/Byline.tsx`: Terminal UI: byline
+- `src/components/design-system/Dialog.tsx`: Terminal UI: dialog
+- `src/components/design-system/Divider.tsx`: Terminal UI: divider
+- `src/components/design-system/FuzzyPicker.tsx`: Terminal UI: fuzzy picker
+- `src/components/design-system/KeyboardShortcutHint.tsx`: Terminal UI: keyboard shortcut hint
+- `src/components/design-system/ListItem.tsx`: Terminal UI: list item
+- `src/components/design-system/LoadingState.tsx`: Terminal UI: loading state
+- `src/components/design-system/Pane.tsx`: Terminal UI: pane
+- `src/components/design-system/ProgressBar.tsx`: Terminal UI: progress bar
+- `src/components/design-system/Ratchet.tsx`: Terminal UI: ratchet
+- `src/components/design-system/StatusIcon.tsx`: Terminal UI: status icon
+- `src/components/design-system/Tabs.tsx`: Terminal UI: tabs (`Tabs`, `useTabsWidth`)
+- `src/components/design-system/ThemeProvider.tsx`: Terminal UI: theme provider (`ThemeProvider`, `useTheme`)
+- `src/components/design-system/ThemedBox.tsx`: Terminal UI: themed box
+- `src/components/design-system/ThemedText.tsx`: Terminal UI: themed text (`ThemedText`, `TextHoverColorContext`)
+- `src/components/design-system/color.ts`: Terminal UI: color
+- `src/components/diff/DiffDetailView.tsx`: Terminal UI: diff detail view
+- `src/components/diff/DiffDialog.tsx`: Terminal UI: diff dialog
+- `src/components/diff/DiffFileList.tsx`: Terminal UI: diff file list
+- `src/components/diff/ScrollableDiff.tsx`: Terminal UI: scrollable diff
+- `src/components/fallbackToolError.ts`: Terminal UI: fallback tool error (`redactToolErrorForNormalView`, `normalizeToolError`)
+- `src/components/grove/Grove.tsx`: Terminal UI: grove (`GroveDialog`, `PrivacySettingsDialog`)
+- `src/components/hooks/HooksConfigMenu.tsx`: Terminal UI: hooks config menu
+- `src/components/hooks/PromptDialog.tsx`: Terminal UI: prompt dialog
+- `src/components/hooks/SelectEventMode.tsx`: Terminal UI: select event mode
+- `src/components/hooks/SelectHookMode.tsx`: Terminal UI: select hook mode
+- `src/components/hooks/SelectMatcherMode.tsx`: Terminal UI: select matcher mode
+- `src/components/hooks/ViewHookMode.tsx`: Terminal UI: view hook mode
+- `src/components/inlineImageBatch.test.ts`: Test inline image batch: renders finishing one after another land together
+- `src/components/inlineImageBatch.ts`: Terminal UI: inline image batch (`createImageRenderToken`, `beginImageRender`)
+
+##### src/components/mcp
+
+- `src/components/mcp/CapabilitiesSection.tsx`: Terminal UI: capabilities section
+- `src/components/mcp/ElicitationDialog.tsx`: Terminal UI: elicitation dialog
+- `src/components/mcp/MCPAgentServerMenu.tsx`: Terminal UI: MCP agent server menu
+- `src/components/mcp/MCPListPanel.tsx`: Terminal UI: MCP list panel
+- `src/components/mcp/MCPReconnect.tsx`: Terminal UI: MCP reconnect
+- `src/components/mcp/MCPRemoteServerMenu.tsx`: Terminal UI: MCP remote server menu
+- `src/components/mcp/MCPSettings.tsx`: Terminal UI: MCP settings
+- `src/components/mcp/MCPStdioServerMenu.tsx`: Terminal UI: MCP stdio server menu
+- `src/components/mcp/MCPToolDetailView.tsx`: Terminal UI: MCP tool detail view
+- `src/components/mcp/MCPToolListView.tsx`: Terminal UI: MCP tool list view
+- `src/components/mcp/McpParsingWarnings.tsx`: Terminal UI: mcp parsing warnings
+- `src/components/mcp/ServerIssues.tsx`: Terminal UI: server issues
+- `src/components/mcp/index.ts`: mcp UI: public exports (`MCPAgentServerMenu`, `MCPListPanel`)
+- `src/components/mcp/utils/reconnectHelpers.tsx`: Terminal UI: reconnect helpers (`handleReconnectResult`, `handleReconnectError`)
+- `src/components/memory/MemoryFileSelector.tsx`: Terminal UI: memory file selector
+- `src/components/memory/MemoryUpdateNotification.tsx`: Terminal UI: memory update notification (`MemoryUpdateNotification`, `getRelativeMemoryPath`)
+- `src/components/messageActions.tsx`: Render message actions (`isNavigableMessage`, `toolCallOf`)
+
+##### src/components/messages
+
+- `src/components/messages/AdvisorMessage.tsx`: Terminal UI: advisor message
+- `src/components/messages/AssistantRedactedThinkingMessage.tsx`: Terminal UI: assistant redacted thinking message
+- `src/components/messages/AssistantTextMessage.tsx`: Terminal UI: assistant text message
+- `src/components/messages/AssistantThinkingMessage.tsx`: Terminal UI: assistant thinking message
+- `src/components/messages/AssistantToolUseMessage.tsx`: Terminal UI: assistant tool use message
+- `src/components/messages/AttachmentMessage.tsx`: Terminal UI: attachment message
+- `src/components/messages/CollapsedReadSearchContent.tsx`: Terminal UI: collapsed read search content
+- `src/components/messages/CompactBoundaryMessage.tsx`: Terminal UI: compact boundary message
+- `src/components/messages/GroupedToolUseContent.tsx`: Terminal UI: grouped tool use content
+- `src/components/messages/HiddenBashMessage.tsx`: Terminal UI: hidden bash message (`HiddenBashMessage`, `HiddenBashInputMessage`)
+- `src/components/messages/HighlightedThinkingText.tsx`: Terminal UI: highlighted thinking text
+- `src/components/messages/HookProgressMessage.tsx`: Terminal UI: hook progress message
+- `src/components/messages/PlanApprovalMessage.tsx`: Terminal UI: plan approval message (`PlanApprovalRequestDisplay`, `PlanApprovalResponseDisplay`)
+- `src/components/messages/RateLimitMessage.tsx`: Terminal UI: rate limit message (`RateLimitMessage`, `getUpsellMessage`)
+- `src/components/messages/RecordedToolMessages.tsx`: Terminal UI: recorded tool messages (`RecordedToolUseMessage`, `RecordedToolResultMessage`)
+- `src/components/messages/ShutdownMessage.tsx`: Terminal UI: shutdown message (`ShutdownRequestDisplay`, `ShutdownRejectedDisplay`)
+- `src/components/messages/SystemAPIErrorMessage.tsx`: Terminal UI: system API error message
+- `src/components/messages/SystemTextMessage.tsx`: Terminal UI: system text message
+- `src/components/messages/TaskAssignmentMessage.tsx`: Terminal UI: task assignment message (`TaskAssignmentDisplay`, `tryRenderTaskAssignmentMessage`)
+- `src/components/messages/UserAgentNotificationMessage.tsx`: Terminal UI: user agent notification message
+- `src/components/messages/UserBashInputMessage.tsx`: Terminal UI: user bash input message
+- `src/components/messages/UserBashOutputMessage.tsx`: Terminal UI: user bash output message
+- `src/components/messages/UserChannelMessage.tsx`: Terminal UI: user channel message
+- `src/components/messages/UserCommandMessage.tsx`: Terminal UI: user command message
+- `src/components/messages/UserImageMessage.tsx`: Terminal UI: user image message
+- `src/components/messages/UserLocalCommandOutputMessage.tsx`: Terminal UI: user local command output message
+- `src/components/messages/UserMemoryInputMessage.tsx`: Terminal UI: user memory input message
+- `src/components/messages/UserPlanMessage.tsx`: Terminal UI: user plan message
+- `src/components/messages/UserPromptFrame.tsx`: Terminal UI: user prompt frame (`UserPromptFrame`, `useFoldedPrompt`)
+- `src/components/messages/UserPromptMessage.tsx`: Terminal UI: user prompt message
+- `src/components/messages/UserResourceUpdateMessage.tsx`: Terminal UI: user resource update message
+- `src/components/messages/UserTeammateMessage.tsx`: Terminal UI: user teammate message (`UserTeammateMessage`, `TeammateMessageContent`)
+- `src/components/messages/UserTextMessage.tsx`: Terminal UI: user text message
+- `src/components/messages/UserToolResultMessage/RejectedPlanMessage.tsx`: Terminal UI: rejected plan message
+- `src/components/messages/UserToolResultMessage/RejectedToolUseMessage.tsx`: Terminal UI: rejected tool use message
+- `src/components/messages/UserToolResultMessage/UserToolCanceledMessage.tsx`: Terminal UI: user tool canceled message
+- `src/components/messages/UserToolResultMessage/UserToolErrorMessage.tsx`: Terminal UI: user tool error message
+- `src/components/messages/UserToolResultMessage/UserToolRejectMessage.tsx`: Terminal UI: user tool reject message
+- `src/components/messages/UserToolResultMessage/UserToolResultMessage.tsx`: Terminal UI: user tool result message
+- `src/components/messages/UserToolResultMessage/UserToolSuccessMessage.tsx`: Terminal UI: user tool success message
+- `src/components/messages/UserToolResultMessage/utils.tsx`: messages UI: user tool result message utils (`useGetToolFromMessages`)
+- `src/components/messages/nullRenderingAttachments.ts`: Terminal UI: null rendering attachments (`isNullRenderingAttachment`, `NullRenderingAttachmentType`)
+- `src/components/messages/teamMemCollapsed.tsx`: Terminal UI: team mem collapsed (`checkHasTeamMemOps`, `TeamMemCountParts`)
+- `src/components/messages/teamMemSaved.ts`: Terminal UI: team mem saved (`teamMemSavedPart`)
+- `src/components/mods/ModSurface.tsx`: Terminal UI: mod surface (`useModDocked`, `modDockColumns`)
+- `src/components/mods/inputEditing.ts`: Terminal UI: input editing (`typeable`, `editInput`)
+
+##### src/components/permissions
+
+- `src/components/permissions/AskUserQuestionPermissionRequest/AskUserQuestionPermissionRequest.tsx`: Terminal UI: ask user question permission request
+- `src/components/permissions/AskUserQuestionPermissionRequest/PreviewBox.tsx`: Terminal UI: preview box
+- `src/components/permissions/AskUserQuestionPermissionRequest/PreviewQuestionView.tsx`: Terminal UI: preview question view
+- `src/components/permissions/AskUserQuestionPermissionRequest/QuestionNavigationBar.tsx`: Terminal UI: question navigation bar
+- `src/components/permissions/AskUserQuestionPermissionRequest/QuestionView.tsx`: Terminal UI: question view
+- `src/components/permissions/AskUserQuestionPermissionRequest/SubmitQuestionsView.tsx`: Terminal UI: submit questions view
+- `src/components/permissions/AskUserQuestionPermissionRequest/use-multiple-choice-state.ts`: Terminal UI: use multiple choice state (`useMultipleChoiceState`, `AnswerValue`)
+- `src/components/permissions/BashPermissionRequest/BashPermissionRequest.tsx`: Terminal UI: bash permission request
+- `src/components/permissions/BashPermissionRequest/bashToolUseOptions.tsx`: Terminal UI: bash tool use options (`bashToolUseOptions`, `BashToolUseOption`)
+- `src/components/permissions/ComputerUseApproval/ComputerUseApproval.tsx`: Terminal UI: computer use approval
+- `src/components/permissions/EnterPlanModePermissionRequest/EnterPlanModePermissionRequest.tsx`: Terminal UI: enter plan mode permission request
+- `src/components/permissions/ExitPlanModePermissionRequest/ExitPlanModePermissionRequest.tsx`: Terminal UI: exit plan mode permission request (`ExitPlanModePermissionRequest`, `buildPermissionUpdates`)
+- `src/components/permissions/FallbackPermissionRequest.tsx`: Terminal UI: fallback permission request
+- `src/components/permissions/FileEditPermissionRequest/FileEditPermissionRequest.tsx`: Terminal UI: file edit permission request
+- `src/components/permissions/FilePermissionDialog/FilePermissionDialog.tsx`: Terminal UI: file permission dialog (`FilePermissionDialog`, `FilePermissionDialogProps`)
+- `src/components/permissions/FilePermissionDialog/ideDiffConfig.ts`: Terminal UI: ide diff config (`IDEDiffConfig`, `createSingleEditDiffConfig`)
+- `src/components/permissions/FilePermissionDialog/permissionOptions.tsx`: Terminal UI: permission options (`isInClaudeFolder`, `isInGlobalClaudeFolder`)
+- `src/components/permissions/FilePermissionDialog/useFilePermissionDialog.ts`: Terminal UI: use file permission dialog (`useFilePermissionDialog`, `ToolInput`)
+- `src/components/permissions/FilePermissionDialog/usePermissionHandler.ts`: Terminal UI: use permission handler (`PermissionHandlerParams`, `PermissionHandlerOptions`)
+- `src/components/permissions/FileWritePermissionRequest/FileWritePermissionRequest.tsx`: Terminal UI: file write permission request
+- `src/components/permissions/FileWritePermissionRequest/FileWriteToolDiff.tsx`: Terminal UI: file write tool diff
+- `src/components/permissions/FilesystemPermissionRequest/FilesystemPermissionRequest.tsx`: Terminal UI: filesystem permission request
+- `src/components/permissions/NotebookEditPermissionRequest/NotebookEditPermissionRequest.tsx`: Terminal UI: notebook edit permission request
+- `src/components/permissions/NotebookEditPermissionRequest/NotebookEditToolDiff.tsx`: Terminal UI: notebook edit tool diff
+- `src/components/permissions/PermissionDecisionDebugInfo.tsx`: Terminal UI: permission decision debug info
+- `src/components/permissions/PermissionDialog.tsx`: Terminal UI: permission dialog
+- `src/components/permissions/PermissionExplanation.tsx`: Terminal UI: permission explanation (`usePermissionExplainerUI`, `PermissionExplainerContent`)
+- `src/components/permissions/PermissionPrompt.tsx`: Terminal UI: permission prompt (`PermissionPrompt`, `FeedbackType`)
+- `src/components/permissions/PermissionRequest.tsx`: Terminal UI: permission request (`PermissionRequest`, `PermissionRequestProps`)
+- `src/components/permissions/PermissionRequestTitle.tsx`: Terminal UI: permission request title
+- `src/components/permissions/PermissionRuleExplanation.tsx`: Terminal UI: permission rule explanation (`PermissionRuleExplanation`, `PermissionRuleExplanationProps`)
+- `src/components/permissions/PowerShellPermissionRequest/PowerShellPermissionRequest.tsx`: Terminal UI: power shell permission request
+- `src/components/permissions/PowerShellPermissionRequest/powershellToolUseOptions.tsx`: Terminal UI: powershell tool use options (`powershellToolUseOptions`, `PowerShellToolUseOption`)
+- `src/components/permissions/SandboxPermissionRequest.tsx`: Terminal UI: sandbox permission request (`SandboxPermissionRequest`, `SandboxPermissionRequestProps`)
+- `src/components/permissions/SedEditPermissionRequest/SedEditPermissionRequest.tsx`: Terminal UI: sed edit permission request
+- `src/components/permissions/SkillPermissionRequest/SkillPermissionRequest.tsx`: Terminal UI: skill permission request
+- `src/components/permissions/WebFetchPermissionRequest/WebFetchPermissionRequest.tsx`: Terminal UI: web fetch permission request
+- `src/components/permissions/WorkerBadge.tsx`: Terminal UI: worker badge (`WorkerBadge`, `WorkerBadgeProps`)
+- `src/components/permissions/WorkerPendingPermission.tsx`: Terminal UI: worker pending permission
+- `src/components/permissions/bypassPermissionsOption.ts`: Terminal UI: bypass permissions option (`BypassPermissionsOption`, `getBypassPermissionsOption`)
+- `src/components/permissions/hooks.ts`: Terminal UI: permissions hooks (`usePermissionRequestLogging`, `UnaryEvent`)
+- `src/components/permissions/rules/AddPermissionRules.tsx`: Terminal UI: add permission rules (`AddPermissionRules`, `optionForPermissionSaveDestination`)
+- `src/components/permissions/rules/AddWorkspaceDirectory.tsx`: Terminal UI: add workspace directory
+- `src/components/permissions/rules/PermissionRuleDescription.tsx`: Terminal UI: permission rule description
+- `src/components/permissions/rules/PermissionRuleInput.tsx`: Terminal UI: permission rule input (`PermissionRuleInput`, `PermissionRuleInputProps`)
+- `src/components/permissions/rules/PermissionRuleList.tsx`: Terminal UI: permission rule list
+- `src/components/permissions/rules/RecentDenialsTab.tsx`: Terminal UI: recent denials tab
+- `src/components/permissions/rules/RemoveWorkspaceDirectory.tsx`: Terminal UI: remove workspace directory
+- `src/components/permissions/rules/WorkspaceTab.tsx`: Terminal UI: workspace tab
+- `src/components/permissions/shellPermissionHelpers.tsx`: Terminal UI: shell permission helpers (`generateShellSuggestionsLabel`)
+- `src/components/permissions/useShellPermissionFeedback.ts`: Terminal UI: use shell permission feedback
+- `src/components/permissions/utils.ts`: permissions UI: utils (`logUnaryPermissionEvent`)
+- `src/components/sandbox/SandboxConfigTab.tsx`: Terminal UI: sandbox config tab
+- `src/components/sandbox/SandboxDependenciesTab.tsx`: Terminal UI: sandbox dependencies tab
+- `src/components/sandbox/SandboxDoctorSection.tsx`: Terminal UI: sandbox doctor section
+- `src/components/sandbox/SandboxOverridesTab.tsx`: Terminal UI: sandbox overrides tab
+- `src/components/sandbox/SandboxSettings.tsx`: Terminal UI: sandbox settings
+- `src/components/shell/ExpandShellOutputContext.tsx`: Terminal UI: expand shell output context (`ExpandShellOutputProvider`, `useExpandShellOutput`)
+- `src/components/shell/OutputLine.tsx`: Terminal UI: output line (`OutputLine`, `tryFormatJson`)
+- `src/components/shell/ShellProgressMessage.tsx`: Terminal UI: shell progress message
+- `src/components/shell/ShellTimeDisplay.tsx`: Terminal UI: shell time display
+- `src/components/skills/SkillsMenu.tsx`: Terminal UI: skills menu
+- `src/components/statusLineDisplay.test.ts`: Test status line display: shows the built-in bar when nothing is configured
+- `src/components/statusLineDisplay.ts`: Terminal UI: status line display (`statusRowFits`, `StatusLineDisplay`)
+
+##### src/components/tasks
+
+- `src/components/tasks/AgentChangesDialog.tsx`: Terminal UI: agent changes dialog
+- `src/components/tasks/AsyncAgentDetailDialog.tsx`: Terminal UI: async agent detail dialog
+- `src/components/tasks/BackgroundTask.tsx`: Terminal UI: background task
+- `src/components/tasks/BackgroundTaskStatus.tsx`: Terminal UI: background task status (`BackgroundTaskStatus`, `FinishedAgentCountContext`)
+- `src/components/tasks/BackgroundTasksDialog.tsx`: Terminal UI: background tasks dialog (`BackgroundTasksDialog`, `TasksDialogAgentsTarget`)
+- `src/components/tasks/DreamDetailDialog.tsx`: Terminal UI: dream detail dialog
+- `src/components/tasks/InProcessTeammateDetailDialog.tsx`: Terminal UI: in process teammate detail dialog
+- `src/components/tasks/RemoteSessionDetailDialog.tsx`: Terminal UI: remote session detail dialog (`RemoteSessionDetailDialog`, `formatToolUseSummary`)
+- `src/components/tasks/RemoteSessionProgress.tsx`: Terminal UI: remote session progress (`RemoteSessionProgress`, `formatReviewStageCounts`)
+- `src/components/tasks/ShellDetailDialog.tsx`: Terminal UI: shell detail dialog
+- `src/components/tasks/ShellProgress.tsx`: Terminal UI: shell progress (`ShellProgress`, `TaskStatusText`)
+- `src/components/tasks/renderToolActivity.tsx`: Terminal UI: render tool activity
+- `src/components/tasks/taskStatusUtils.tsx`: Terminal UI: task status utils (`isTerminalStatus`, `getTaskStatusIcon`)
+- `src/components/tau-ui/AccentPanel.tsx`: Terminal UI: accent panel (`AccentPanel`, `PanelHeader`)
+- `src/components/tau-ui/TauWordmark.tsx`: Terminal UI: tau wordmark
+- `src/components/teams/TeamStatus.tsx`: Terminal UI: team status
+- `src/components/teams/TeamsDialog.tsx`: Terminal UI: teams dialog
+- `src/components/transcript/TranscriptNavigator.tsx`: Terminal UI: transcript navigator (`TranscriptNavigator`, `TranscriptNavigatorFooter`)
+- `src/components/ui/OrderedList.tsx`: Terminal UI: ordered list
+- `src/components/ui/OrderedListItem.tsx`: Terminal UI: ordered list item (`OrderedListItem`, `OrderedListItemContext`)
+- `src/components/ui/TreeSelect.tsx`: Terminal UI: tree select (`TreeSelect`, `TreeNode`)
+- `src/components/wizard/WizardDialogLayout.tsx`: Terminal UI: wizard dialog layout
+- `src/components/wizard/WizardNavigationFooter.tsx`: Terminal UI: wizard navigation footer
+- `src/components/wizard/WizardProvider.tsx`: Terminal UI: wizard provider (`WizardProvider`, `WizardContext`)
+- `src/components/wizard/index.ts`: wizard UI: public exports (`WizardContextValue`, `WizardProviderProps`)
+- `src/components/wizard/useWizard.ts`: Terminal UI: use wizard
+
+#### src/constants
+
+- `src/constants/antigravity.ts`: Shared constants: antigravity (`ANTIGRAVITY_API_VERSION`, `ANTIGRAVITY_HUB_USER_AGENT`)
+- `src/constants/antigravity_report_prefix.test.ts`: Test antigravity report prefix: Antigravity reports do not acquire a Claude SDK identity
+- `src/constants/apiLimits.ts`: Shared constants: api limits (`API_IMAGE_MAX_BASE64_SIZE`, `IMAGE_TARGET_RAW_SIZE`)
+- `src/constants/attributionProviders.test.ts`: Test attribution providers: every Anthropic-operated endpoint keeps it
+- `src/constants/attributionProviders.ts`: Shared constants: attribution providers (`providerReadsAttributionHeader`, `ATTRIBUTION_HEADER_PROVIDERS`)
+- `src/constants/betas.ts`: Shared constants: betas (`CLAUDE_CODE_20250219_BETA_HEADER`, `INTERLEAVED_THINKING_BETA_HEADER`)
+- `src/constants/cheapModeTools.ts`: Shared constants: cheap mode tools (`CHEAP_MODE_CORE_TOOL_NAME_SET`)
+- `src/constants/common.ts`: Shared constants: common (`getLocalISODate`, `getLocalMonthYear`)
+- `src/constants/cyberRiskInstruction.ts`: Shared constants: cyber risk instruction (`CYBER_RISK_INSTRUCTION`)
+- `src/constants/errorIds.ts`: Shared constants: error ids (`E_TOOL_USE_SUMMARY_GENERATION_FAILED`)
+- `src/constants/figures.ts`: Shared constants: figures (`BLACK_CIRCLE`, `BULLET_OPERATOR`)
+- `src/constants/files.ts`: Shared constants: files (`hasBinaryExtension`, `isBinaryContent`)
+- `src/constants/github-app.ts`: Shared constants: github app (`PR_TITLE`, `GITHUB_ACTION_SETUP_DOCS_URL`)
+- `src/constants/keys.ts`: Shared constants: keys (`getGrowthBookClientKey`)
+- `src/constants/mcpInstructions.ts`: Shared constants: mcp instructions (`MCP_INSTRUCTION_UPDATES_GUIDANCE`)
+- `src/constants/messages.ts`: Shared constants: messages (`NO_CONTENT_MESSAGE`)
+- `src/constants/oauth.ts`: Shared constants: oauth (`fileSuffixForOauthConfig`, `getOauthConfig`)
+- `src/constants/outputStyles.ts`: Shared constants: output styles (`OutputStyles`, `clearAllOutputStylesCache`)
+- `src/constants/prebuiltToolToggles.ts`: Shared constants: prebuilt tool toggles (`getPrebuiltToolToggleItem`, `PrebuiltToolToggleItem`)
+- `src/constants/product.ts`: Shared constants: product (`isRemoteSessionStaging`, `isRemoteSessionLocal`)
+- `src/constants/prompts.compaction.test.ts`: Test prompts compaction behavior
+- `src/constants/prompts.ts`: Shared constants: prompts (`prependBullets`, `buildCheapStaticPromptSections`)
+- `src/constants/spinnerVerbs.ts`: Shared constants: spinner verbs (`getSpinnerVerbs`, `getSpinnerVerbsChoice`)
+- `src/constants/system.ts`: Shared constants: system (`getCLISyspromptPrefix`, `getAttributionHeader`)
+- `src/constants/systemPromptSections.ts`: Shared constants: system prompt sections (`systemPromptSection`, `DANGEROUS_uncachedSystemPromptSection`)
+- `src/constants/toolLimits.ts`: Shared constants: tool limits (`DEFAULT_MAX_RESULT_SIZE_CHARS`, `CHEAP_MODE_MAX_RESULT_SIZE_CHARS`)
+- `src/constants/tools.ts`: Shared constants: tools (`ALL_AGENT_DISALLOWED_TOOLS`, `CUSTOM_AGENT_DISALLOWED_TOOLS`)
+- `src/constants/turnCompletionVerbs.ts`: Shared constants: turn completion verbs (`TURN_COMPLETION_VERBS`, `getTurnCompletionVerbs`)
+- `src/constants/xml.ts`: Shared constants: xml (`COMMAND_NAME_TAG`, `COMMAND_MESSAGE_TAG`)
+
+#### src/context
+
+- `src/context/QueuedMessageContext.tsx`: React context: queued message context (`useQueuedMessage`, `QueuedMessageProvider`)
+- `src/context/fpsMetrics.tsx`: React context: fps metrics (`FpsMetricsProvider`, `useFpsMetrics`)
+- `src/context/mailbox.tsx`: React context: mailbox (`MailboxProvider`, `useMailbox`)
+- `src/context/modalContext.tsx`: React context: modal context (`ModalContext`, `useIsInsideModal`)
+- `src/context/notifications.tsx`: React context: notifications (`useNotifications`, `getNext`)
+- `src/context/overlayContext.tsx`: React context: overlay context (`useRegisterOverlay`, `useIsOverlayActive`)
+- `src/context/promptOverlayContext.tsx`: React context: prompt overlay context (`PromptOverlayProvider`, `usePromptOverlay`)
+- `src/context/stats.tsx`: React context: stats (`createStatsStore`, `StatsProvider`)
+
+#### src/coordinator
+
+- `src/coordinator/coordinatorMode.ts`: Agent coordination: coordinator mode (`isCoordinatorMode`, `matchSessionMode`)
+
+#### src/entrypoints
+
+- `src/entrypoints/agentSdkTypes.ts`: Startup and SDK contracts: agent sdk types (`createSdkMcpServer`, `AbortError`)
+- `src/entrypoints/cli.tsx`: Route early CLI modes and load the main program
+- `src/entrypoints/init.ts`: Initialize runtime services at process startup
+- `src/entrypoints/mcp.ts`: Serve tool listings and calls on MCP stdio
+- `src/entrypoints/sandboxTypes.ts`: Startup and SDK contracts: sandbox types (`SandboxNetworkConfigSchema`, `SandboxFilesystemConfigSchema`)
+- `src/entrypoints/sdk/controlSchemas.ts`: Startup and SDK contracts: control schemas (`JSONRPCMessagePlaceholder`, `SDKHookCallbackMatcherSchema`)
+- `src/entrypoints/sdk/coreSchemas.ts`: Startup and SDK contracts: core schemas (`ModelUsageSchema`, `OutputFormatTypeSchema`)
+- `src/entrypoints/sdk/coreTypes.ts`: Startup and SDK contracts: core types (`HOOK_EVENTS`, `EXIT_REASONS`)
+
+#### src/hooks
+
+- `src/hooks/fileSuggestions.ts`: React hook: file suggestions (`clearFileSuggestionCaches`, `pathListSignature`)
+- `src/hooks/notifs/useAutoModeUnavailableNotification.ts`: React hook: auto mode unavailable notification
+- `src/hooks/notifs/useCanSwitchToExistingSubscription.tsx`: React hook: can switch to existing subscription
+- `src/hooks/notifs/useDeprecationWarningNotification.tsx`: React hook: deprecation warning notification
+- `src/hooks/notifs/useFastModeNotification.tsx`: React hook: fast mode notification
+- `src/hooks/notifs/useIDEStatusIndicator.tsx`: React hook: IDE status indicator
+- `src/hooks/notifs/useInstallMessages.tsx`: React hook: install messages
+- `src/hooks/notifs/useLocalModelNotices.ts`: React hook: local model notices
+- `src/hooks/notifs/useLspInitializationNotification.tsx`: React hook: lsp initialization notification
+- `src/hooks/notifs/useMcpConnectivityStatus.tsx`: React hook: mcp connectivity status
+- `src/hooks/notifs/useModLoadStatus.tsx`: React hook: mod load status
+- `src/hooks/notifs/useModelMigrationNotifications.tsx`: React hook: model migration notifications
+- `src/hooks/notifs/useNpmUpdateNotification.ts`: React hook: npm update notification
+- `src/hooks/notifs/usePluginAutoupdateNotification.tsx`: React hook: plugin autoupdate notification
+- `src/hooks/notifs/usePluginInstallationStatus.tsx`: React hook: plugin installation status
+- `src/hooks/notifs/useRateLimitWarningNotification.tsx`: React hook: rate limit warning notification
+- `src/hooks/notifs/useSettingsErrors.tsx`: React hook: settings errors
+- `src/hooks/notifs/useStartupNotification.ts`: React hook: startup notification
+- `src/hooks/notifs/useTeammateShutdownNotification.ts`: React hook: teammate shutdown notification (`useTeammateLifecycleNotification`)
+- `src/hooks/renderPlaceholder.ts`: React hook: render placeholder
+- `src/hooks/toolPermission/PermissionContext.ts`: React hook: permission context (`resolveToolPermissionContextUpdate`, `SetToolPermissionContext`)
+- `src/hooks/toolPermission/handlers/coordinatorHandler.ts`: React hook: coordinator handler (`handleCoordinatorPermission`, `CoordinatorPermissionParams`)
+- `src/hooks/toolPermission/handlers/interactiveHandler.ts`: React hook: interactive handler (`handleInteractivePermission`, `InteractivePermissionParams`)
+- `src/hooks/toolPermission/handlers/swarmWorkerHandler.ts`: React hook: swarm worker handler (`handleSwarmWorkerPermission`, `SwarmWorkerPermissionParams`)
+- `src/hooks/toolPermission/permissionLogging.ts`: React hook: permission logging (`isCodeEditingTool`, `buildCodeEditToolAttributes`)
+- `src/hooks/unifiedSuggestions.ts`: React hook: unified suggestions (`generateUnifiedSuggestions`)
+- `src/hooks/useAfterFirstRender.ts`: React hook: after first render
+- `src/hooks/useAgentViewAutoExit.ts`: React hook: agent view auto exit
+- `src/hooks/useApiKeyVerification.ts`: React hook: api key verification (`useApiKeyVerification`, `VerificationStatus`)
+- `src/hooks/useArrowKeyHistory.tsx`: React hook: arrow key history (`useArrowKeyHistory`, `HistoryMode`)
+- `src/hooks/useAssistantHistory.ts`: React hook: assistant history
+- `src/hooks/useAwaySummary.ts`: React hook: away summary
+- `src/hooks/useBackgroundTaskNavigation.ts`: React hook: background task navigation
+- `src/hooks/useBlink.ts`: React hook: blink
+- `src/hooks/useCanUseTool.tsx`: React hook: can use tool (`useCanUseTool`, `CanUseToolFn`)
+- `src/hooks/useCancelRequest.ts`: React hook: cancel request (`CancelRequestHandler`)
+- `src/hooks/useChromeExtensionNotification.tsx`: React hook: chrome extension notification
+- `src/hooks/useClaudeCodeHintRecommendation.tsx`: React hook: claude code hint recommendation
+- `src/hooks/useClipboardImageHint.ts`: React hook: clipboard image hint
+- `src/hooks/useCommandKeybindings.tsx`: React hook: command keybindings (`CommandKeybindingHandlers`)
+- `src/hooks/useCommandQueue.ts`: React hook: command queue
+- `src/hooks/useCopyOnSelect.ts`: React hook: copy on select (`useCopyOnSelect`, `useSelectionBgColor`)
+- `src/hooks/useDeferredHookMessages.ts`: React hook: deferred hook messages
+- `src/hooks/useDiffData.ts`: React hook: diff data (`useDiffData`, `DiffFile`)
+- `src/hooks/useDiffInIDE.ts`: React hook: diff in IDE (`useDiffInIDE`, `computeEditsFromContents`)
+- `src/hooks/useDirectConnect.ts`: React hook: direct connect
+- `src/hooks/useDoublePress.ts`: React hook: double press (`useDoublePress`, `DOUBLE_PRESS_TIMEOUT_MS`)
+- `src/hooks/useDynamicConfig.ts`: React hook: dynamic config
+- `src/hooks/useElapsedTime.ts`: React hook: elapsed time
+- `src/hooks/useExitOnCtrlCD.ts`: React hook: exit on ctrl CD (`useExitOnCtrlCD`, `ExitState`)
+- `src/hooks/useExitOnCtrlCDWithKeybindings.ts`: React hook: exit on ctrl CD with keybindings (`useExitOnCtrlCDWithKeybindings`, `ExitState`)
+- `src/hooks/useFileHistorySnapshotInit.ts`: React hook: file history snapshot init
+- `src/hooks/useGlobalKeybindings.tsx`: React hook: global keybindings (`GlobalKeybindingHandlers`)
+- `src/hooks/useHey.ts`: React hook: hey (`useHey`, `HeyState`)
+- `src/hooks/useHeyEnabled.ts`: React hook: hey enabled
+- `src/hooks/useHeyIntegration.tsx`: React hook: hey integration (`useHeyIntegration`, `useHeyKeybindingHandler`)
+- `src/hooks/useHistorySearch.ts`: React hook: history search
+- `src/hooks/useIDEIntegration.tsx`: React hook: IDE integration
+- `src/hooks/useIdeAtMentioned.ts`: React hook: ide at mentioned (`useIdeAtMentioned`, `IDEAtMentioned`)
+- `src/hooks/useIdeConnectionStatus.ts`: React hook: ide connection status (`useIdeConnectionStatus`, `IdeStatus`)
+- `src/hooks/useIdeLogging.ts`: React hook: ide logging
+- `src/hooks/useIdeSelection.ts`: React hook: ide selection (`useIdeSelection`, `SelectionPoint`)
+- `src/hooks/useInboxPoller.ts`: React hook: inbox poller
+- `src/hooks/useInputBuffer.ts`: React hook: input buffer (`useInputBuffer`, `BufferEntry`)
+- `src/hooks/useIssueFlagBanner.ts`: React hook: issue flag banner (`useIssueFlagBanner`, `isSessionContainerCompatible`)
+- `src/hooks/useLocalModelPreload.ts`: React hook: local model preload
+- `src/hooks/useLogMessages.ts`: React hook: log messages
+- `src/hooks/useLspPluginRecommendation.tsx`: React hook: lsp plugin recommendation (`useLspPluginRecommendation`, `LspRecommendationState`)
+- `src/hooks/useMailboxBridge.ts`: React hook: mailbox bridge
+- `src/hooks/useMainLoopModel.ts`: React hook: main loop model
+- `src/hooks/useManagePlugins.ts`: React hook: manage plugins
+- `src/hooks/useMemoryUsage.ts`: React hook: memory usage (`useMemoryUsage`, `MemoryUsageStatus`)
+- `src/hooks/useMergedClients.ts`: React hook: merged clients (`useMergedClients`, `mergeClients`)
+- `src/hooks/useMergedCommands.ts`: React hook: merged commands
+- `src/hooks/useMergedTools.ts`: React hook: merged tools
+- `src/hooks/useMinDisplayTime.ts`: React hook: min display time
+- `src/hooks/useModPromptBox.test.tsx`: Test use mod prompt box: an answer that comes before a key is drawn
+- `src/hooks/useModPromptBox.ts`: React hook: mod prompt box (`useModPromptBox`, `useModPromptDraft`)
+- `src/hooks/useModSuggestions.ts`: React hook: mod suggestions (`useModSuggestions`, `isModSuggestion`)
+- `src/hooks/useNotifyAfterTimeout.ts`: React hook: notify after timeout (`useNotifyAfterTimeout`, `DEFAULT_INTERACTION_THRESHOLD_MS`)
+- `src/hooks/useOfficialMarketplaceNotification.tsx`: React hook: official marketplace notification
+- `src/hooks/usePasteHandler.ts`: React hook: paste handler
+- `src/hooks/usePeerSession.ts`: React hook: peer session
+- `src/hooks/usePluginErrors.ts`: React hook: plugin errors
+- `src/hooks/usePluginRecommendationBase.tsx`: React hook: plugin recommendation base (`usePluginRecommendationBase`, `installPluginAndNotify`)
+- `src/hooks/usePrStatus.ts`: React hook: pr status (`usePrStatus`, `PrStatusState`)
+- `src/hooks/usePromptSuggestion.ts`: React hook: prompt suggestion
+- `src/hooks/usePromptsFromClaudeInChrome.tsx`: React hook: prompts from claude in chrome
+- `src/hooks/useProviderPowerModeGuard.ts`: React hook: provider power mode guard
+- `src/hooks/useQueueProcessor.ts`: React hook: queue processor
+- `src/hooks/useRemoteDevices.tsx`: React hook: remote devices
+- `src/hooks/useRemoteMirror.tsx`: React hook: remote mirror
+- `src/hooks/useRemoteSession.ts`: React hook: remote session
+- `src/hooks/useReplBridge.tsx`: React hook: repl bridge (`useReplBridge`, `BRIDGE_FAILURE_DISMISS_MS`)
+- `src/hooks/useSSHSession.ts`: React hook: SSH session
+- `src/hooks/useScheduledTasks.ts`: React hook: scheduled tasks
+- `src/hooks/useScrollClaim.ts`: React hook: scroll claim (`useScrollClaim`, `useScrollClaimed`)
+- `src/hooks/useSearchInput.ts`: React hook: search input
+- `src/hooks/useSessionBackgrounding.ts`: React hook: session backgrounding
+- `src/hooks/useSettings.ts`: React hook: settings (`useSettings`, `ReadonlySettings`)
+- `src/hooks/useSettingsChange.ts`: React hook: settings change
+- `src/hooks/useSkillImprovementSurvey.ts`: React hook: skill improvement survey
+- `src/hooks/useSkillsChange.ts`: React hook: skills change
+- `src/hooks/useSwarmInitialization.ts`: React hook: swarm initialization
+- `src/hooks/useSwarmPermissionPoller.ts`: React hook: swarm permission poller (`useSwarmPermissionPoller`, `registerPermissionCallback`)
+- `src/hooks/useTaskListWatcher.ts`: React hook: task list watcher
+- `src/hooks/useTasksV2.ts`: React hook: tasks V2 (`useTasksV2`, `useTasksV2WithCollapseEffect`)
+- `src/hooks/useTeleportResume.tsx`: React hook: teleport resume (`useTeleportResume`, `TeleportResumeError`)
+- `src/hooks/useTerminalSize.ts`: React hook: terminal size
+- `src/hooks/useTextInput.ts`: React hook: text input (`useTextInput`, `UseTextInputProps`)
+- `src/hooks/useTimeout.ts`: React hook: timeout
+- `src/hooks/useTurnDiffs.ts`: React hook: turn diffs (`useTurnDiffs`, `fileEditOfToolResult`)
+- `src/hooks/useTypeahead.tsx`: React hook: typeahead (`useTypeahead`, `extractSearchToken`)
+- `src/hooks/useUpdateNotification.ts`: React hook: update notification (`useUpdateNotification`, `getSemverPart`)
+- `src/hooks/useVimInput.ts`: React hook: vim input
+- `src/hooks/useVirtualScroll.ts`: React hook: virtual scroll (`useVirtualScroll`, `VirtualScrollResult`)
+- `src/hooks/useWhatsAppMirror.tsx`: React hook: whats app mirror
+
+#### src/ink
+
+- `src/ink/Ansi.tsx`: Terminal renderer: ansi (`Ansi`)
+- `src/ink/bidi.ts`: Terminal renderer: bidi (`reorderBidi`)
+- `src/ink/clearTerminal.ts`: Terminal renderer: clear terminal (`getClearTerminalSequence`, `clearTerminal`)
+- `src/ink/colorize.ts`: Terminal renderer: colorize (`colorize`, `applyTextStyles`)
+- `src/ink/components/AlternateScreen.tsx`: Terminal renderer: alternate screen (`AlternateScreen`)
+- `src/ink/components/App.tsx`: Terminal renderer: app (`App`, `handleMouseEvent`)
+- `src/ink/components/AppContext.ts`: Terminal renderer: app context (`AppContext`)
+- `src/ink/components/Box.tsx`: Terminal renderer: box (`Box`)
+- `src/ink/components/Button.tsx`: Terminal renderer: button (`Button`, `ButtonState`)
+- `src/ink/components/ClockContext.tsx`: Terminal renderer: clock context (`createClock`, `ClockContext`)
+- `src/ink/components/CursorDeclarationContext.ts`: Terminal renderer: cursor declaration context (`CursorDeclarationContext`, `CursorDeclaration`)
+- `src/ink/components/ErrorOverview.tsx`: Terminal renderer: error overview (`ErrorOverview`)
+- `src/ink/components/Link.tsx`: Terminal renderer: link (`Link`)
+- `src/ink/components/Newline.tsx`: Terminal renderer: newline (`Newline`)
+- `src/ink/components/NoSelect.tsx`: Terminal renderer: no select (`NoSelect`)
+- `src/ink/components/RawAnsi.tsx`: Terminal renderer: raw ansi (`RawAnsi`)
+- `src/ink/components/ScrollBox.tsx`: Terminal renderer: scroll box (`ScrollBox`, `ScrollBoxHandle`)
+- `src/ink/components/Spacer.tsx`: Terminal renderer: spacer (`Spacer`)
+- `src/ink/components/StdinContext.ts`: Terminal renderer: stdin context (`StdinContext`)
+- `src/ink/components/TerminalFocusContext.tsx`: Terminal renderer: terminal focus context (`TerminalFocusProvider`, `TerminalFocusContext`)
+- `src/ink/components/TerminalSizeContext.tsx`: Terminal renderer: terminal size context (`TerminalSizeContext`, `TerminalSize`)
+- `src/ink/components/Text.tsx`: Terminal renderer: text (`Text`)
+- `src/ink/constants.ts`: Terminal renderer: constants (`FRAME_INTERVAL_MS`)
+- `src/ink/dom.ts`: Terminal renderer: dom (`createNode`, `appendChildNode`)
+- `src/ink/events/click-event.ts`: Terminal renderer: click event (`ClickEvent`)
+- `src/ink/events/dispatcher.ts`: Terminal renderer: dispatcher (`Dispatcher`)
+- `src/ink/events/emitter.ts`: Terminal renderer: emitter (`EventEmitter`)
+- `src/ink/events/event-handlers.ts`: Terminal renderer: event handlers (`EventHandlerProps`, `HANDLER_FOR_EVENT`)
+- `src/ink/events/event.ts`: Terminal renderer: event (`Event`)
+- `src/ink/events/focus-event.ts`: Terminal renderer: focus event (`FocusEvent`)
+- `src/ink/events/input-event.ts`: Terminal renderer: input event (`InputEvent`, `Key`)
+- `src/ink/events/keyboard-event.ts`: Terminal renderer: keyboard event (`KeyboardEvent`)
+- `src/ink/events/terminal-event.ts`: Terminal renderer: terminal event (`TerminalEvent`, `EventTarget`)
+- `src/ink/events/terminal-focus-event.ts`: Terminal renderer: terminal focus event (`TerminalFocusEvent`, `TerminalFocusEventType`)
+- `src/ink/focus.ts`: Terminal renderer: focus (`FocusManager`, `getRootNode`)
+- `src/ink/frame.ts`: Terminal renderer: frame (`emptyFrame`, `shouldClearScreen`)
+- `src/ink/get-max-width.ts`: Terminal renderer: get max width (`getMaxWidth`)
+- `src/ink/graphicsPlacement.test.ts`: Test graphics placement: a placement draws once and is not re-sent while it sits still
+- `src/ink/graphicsPlacement.ts`: Terminal renderer: graphics placement (`GraphicsPlacement`, `getPlacementRowLimit`)
+- `src/ink/hit-test.ts`: Terminal renderer: hit test (`hitTest`, `dispatchClick`)
+- `src/ink/hooks/use-animation-frame.ts`: Terminal renderer: use animation frame (`useAnimationFrame`)
+- `src/ink/hooks/use-app.ts`: Terminal renderer: use app (`useApp`)
+- `src/ink/hooks/use-declared-cursor.ts`: Terminal renderer: use declared cursor (`useDeclaredCursor`)
+- `src/ink/hooks/use-input.ts`: Terminal renderer: use input (`useInput`)
+- `src/ink/hooks/use-interval.ts`: Terminal renderer: use interval (`useInterval`, `useAnimationTimer`)
+- `src/ink/hooks/use-search-highlight.ts`: Terminal renderer: use search highlight (`useSearchHighlight`)
+- `src/ink/hooks/use-selection.ts`: Terminal renderer: use selection (`useSelection`, `useHasSelection`)
+- `src/ink/hooks/use-stdin.ts`: Terminal renderer: use stdin (`useStdin`)
+- `src/ink/hooks/use-tab-status.ts`: Terminal renderer: use tab status (`useTabStatus`, `TabStatusKind`)
+- `src/ink/hooks/use-terminal-focus.ts`: Terminal renderer: use terminal focus (`useTerminalFocus`)
+- `src/ink/hooks/use-terminal-title.ts`: Terminal renderer: use terminal title (`useTerminalTitle`)
+- `src/ink/hooks/use-terminal-viewport.ts`: Terminal renderer: use terminal viewport (`useTerminalViewport`, `firstRowOnScreen`)
+- `src/ink/ink.tsx`: Terminal renderer: ink (`Ink`, `drainStdin`)
+- `src/ink/instances.ts`: Terminal renderer: instances (`instances`)
+- `src/ink/layout/engine.ts`: Terminal renderer: engine (`createLayoutNode`)
+- `src/ink/layout/geometry.ts`: Terminal renderer: geometry (`addEdges`, `resolveEdges`)
+- `src/ink/layout/node.ts`: Terminal renderer: node (`LayoutEdge`, `LayoutGutter`)
+- `src/ink/layout/yoga.ts`: Terminal renderer: yoga (`YogaLayoutNode`, `createYogaLayoutNode`)
+- `src/ink/line-width-cache.ts`: Terminal renderer: line width cache (`lineWidth`)
+- `src/ink/log-update.test.ts`: Test log update: an image goes out right after the last row of its box, while its top is on screen
+- `src/ink/log-update.ts`: Terminal renderer: log update (`LogUpdate`)
+- `src/ink/measure-element.ts`: Terminal renderer: measure element (`measureElement`)
+- `src/ink/measure-text.ts`: Terminal renderer: measure text (`measureText`)
+- `src/ink/no-color.test.ts`: Test no color: NO_COLOR counts when set and not empty, whatever its value
+- `src/ink/no-color.ts`: Terminal renderer: no color (`isNoColorRequested`, `withoutColor`)
+- `src/ink/node-cache.ts`: Terminal renderer: node cache (`nodeCache`, `addPendingClear`)
+- `src/ink/optimizer.ts`: Terminal renderer: optimizer (`optimize`)
+- `src/ink/output.ts`: Terminal renderer: output (`Operation`, `Clip`)
+- `src/ink/parse-keypress.ts`: Terminal renderer: parse keypress (`parseKeypress`, `parseMultipleKeypresses`)
+- `src/ink/reconciler.ts`: Terminal renderer: reconciler (`getOwnerChain`, `isDebugRepaintsEnabled`)
+- `src/ink/render-border.ts`: Terminal renderer: render border (`renderBorder`, `BorderTextOptions`)
+- `src/ink/render-node-to-output.ts`: Terminal renderer: render node to output (`resetLayoutShifted`, `didLayoutShift`)
+- `src/ink/render-to-screen.ts`: Terminal renderer: render to screen (`renderToScreen`, `scanPositions`)
+- `src/ink/renderer.ts`: Terminal renderer: renderer (`Renderer`, `createRenderer`)
+- `src/ink/root.ts`: Terminal renderer: root (`renderSync`, `createRoot`)
+- `src/ink/screen.ts`: Terminal renderer: screen (`CharPool`, `HyperlinkPool`)
+- `src/ink/searchHighlight.ts`: Terminal renderer: search highlight (`applySearchHighlight`)
+- `src/ink/selection.ts`: Terminal renderer: selection (`createSelectionState`, `startSelection`)
+- `src/ink/squash-text-nodes.ts`: Terminal renderer: squash text nodes (`squashTextNodesToSegments`, `squashTextNodes`)
+- `src/ink/stringWidth.test.ts`: Test string width: lone text-presentation pictographs take one cell
+- `src/ink/stringWidth.ts`: Terminal renderer: string width (`stringWidthJavaScript`, `stringWidth`)
+- `src/ink/styles.ts`: Terminal renderer: styles (`Styles`, `styles`)
+- `src/ink/supports-hyperlinks.ts`: Terminal renderer: supports hyperlinks (`supportsHyperlinks`, `ADDITIONAL_HYPERLINK_TERMINALS`)
+- `src/ink/tabstops.ts`: Terminal renderer: tabstops (`expandTabs`)
+- `src/ink/terminal-focus-state.ts`: Terminal renderer: terminal focus state (`TerminalFocusState`, `setTerminalFocused`)
+- `src/ink/terminal-querier.ts`: Terminal renderer: terminal querier (`TerminalQuerier`, `kittyKeyboard`)
+- `src/ink/terminal.ts`: Terminal renderer: terminal (`isProgressReportingAvailable`, `isSynchronizedOutputSupported`)
+- `src/ink/termio.ts`: Terminal renderer: termio (`CursorAction`, `CursorDirection`)
+- `src/ink/termio/ansi.ts`: Terminal renderer: ansi (`isEscFinal`, `isC0`)
+- `src/ink/termio/csi.ts`: Terminal renderer: csi (`csi`, `isCSIParam`)
+- `src/ink/termio/dec.ts`: Terminal renderer: dec (`decreset`, `DEC`)
+- `src/ink/termio/esc.ts`: Terminal renderer: esc (`parseEsc`)
+- `src/ink/termio/osc.ts`: Terminal renderer: osc (`osc`, `wrapForMultiplexer`)
+- `src/ink/termio/parser.ts`: Terminal renderer: parser (`Parser`)
+- `src/ink/termio/sgr.ts`: Terminal renderer: sgr (`applySGR`)
+- `src/ink/termio/tokenize.ts`: Terminal renderer: tokenize (`createTokenizer`, `Tokenizer`)
+- `src/ink/termio/types.ts`: Terminal renderer contracts: termio types (`defaultStyle`, `stylesEqual`)
+- `src/ink/theme-background.test.tsx`: Test theme background: theme canvas inheritance
+- `src/ink/useTerminalNotification.ts`: Terminal renderer: use terminal notification (`useTerminalNotification`, `TerminalWriteContext`)
+- `src/ink/warn.ts`: Terminal renderer: warn (`ifNotInteger`)
+- `src/ink/widest-line.ts`: Terminal renderer: widest line (`widestLine`)
+- `src/ink/wrap-text.ts`: Terminal renderer: wrap text (`wrapText`)
+- `src/ink/wrapAnsi.ts`: Terminal renderer: wrap ansi (`wrapAnsi`)
+
+#### src/keybindings
+
+- `src/keybindings/KeybindingContext.tsx`: Keyboard shortcuts: keybinding context (`KeybindingProvider`, `useKeybindingContext`)
+- `src/keybindings/KeybindingProviderSetup.tsx`: Keyboard shortcuts: keybinding provider setup (`KeybindingSetup`)
+- `src/keybindings/defaultBindings.ts`: Keyboard shortcuts: default bindings (`DEFAULT_BINDINGS`)
+- `src/keybindings/loadUserBindings.ts`: Keyboard shortcuts: load user bindings (`isKeybindingCustomizationEnabled`, `getKeybindingsPath`)
+- `src/keybindings/match.ts`: Keyboard shortcuts: match (`getKeyName`, `matchesKeystroke`)
+- `src/keybindings/parser.ts`: Keyboard shortcuts: parser (`parseKeystroke`, `parseChord`)
+- `src/keybindings/reservedShortcuts.ts`: Keyboard shortcuts: reserved shortcuts (`getReservedShortcuts`, `normalizeKeyForComparison`)
+- `src/keybindings/resolver.ts`: Keyboard shortcuts: resolver (`resolveKey`, `getBindingDisplayText`)
+- `src/keybindings/schema.ts`: Keyboard shortcuts: schema (`KEYBINDING_CONTEXTS`, `KEYBINDING_CONTEXT_DESCRIPTIONS`)
+- `src/keybindings/shortcutFormat.ts`: Keyboard shortcuts: shortcut format (`getShortcutDisplay`)
+- `src/keybindings/template.ts`: Keyboard shortcuts: template (`generateKeybindingsTemplate`)
+- `src/keybindings/useKeybinding.ts`: Keyboard shortcuts: use keybinding (`useKeybinding`, `useKeybindings`)
+- `src/keybindings/useShortcutDisplay.ts`: Keyboard shortcuts: use shortcut display (`useShortcutDisplay`)
+- `src/keybindings/validate.ts`: Keyboard shortcuts: validate (`checkDuplicateKeysInJson`, `validateUserConfig`)
+
+#### src/lanes
+
+- `src/lanes/bridge.ts`: Provider translation: bridge (`shouldUseNativeLane`, `getNativeLaneName`)
+- `src/lanes/claude/claude.test.ts`: Test claude: supports claude-sonnet-4-6
+- `src/lanes/claude/index.ts`: claude lane: module interface (`initClaudeLane`, `claudeLane`)
+- `src/lanes/claude/loop.ts`: claude lane: loop (`ClaudeLane`, `claudeLane`)
+- `src/lanes/cline/catalog.ts`: cline lane: catalog (`parseClineCatalog`, `parseClineRecommendedFeed`)
+- `src/lanes/cline/cline.test.ts`: Test cline: default (non-strict) emits truthful schemas across the full 35-tool set
+- `src/lanes/cline/errors.ts`: cline lane: errors (`describeClineError`, `describeEmptyClineResponse`)
+- `src/lanes/cline/gateway.test.ts`: Test gateway: Cline Pass list is the live clinePass bucket, enriched from the catalog
+- `src/lanes/cline/index.ts`: cline lane: module interface (`initClineLane`, `clineLane`)
+- `src/lanes/cline/loop.ts`: cline lane: loop (`ClineLane`, `clineLane`)
+- `src/lanes/cline/prompt_cache.ts`: cline lane: prompt cache (`isAnthropicLineageModel`, `isContentPartCacheFamily`)
+- `src/lanes/cline/stream.ts`: cline lane: stream (`collectClineStream`, `clineUsageFromRaw`)
+- `src/lanes/cline/tool_arg_validation.ts`: cline lane: tool arg validation (`coerceClineToolCallArguments`, `buildClineRequiredParamMap`)
+- `src/lanes/cline/tools.ts`: cline lane: tools (`buildClineToolsForRequest`)
+
+##### src/lanes/codex
+
+- `src/lanes/codex/api.ts`: codex lane: api (`CodexApiError`, `CodexApiClient`)
+- `src/lanes/codex/cacheDiagnostics.ts`: codex lane: cache diagnostics (`CodexCacheDiagnostics`, `CodexCacheCapture`)
+- `src/lanes/codex/codex.test.ts`: Test codex: lists the GPT-6 and GPT-5.6 families with models.dev metadata
+- `src/lanes/codex/index.ts`: codex lane: module interface (`initCodexLane`, `codexLane`)
+- `src/lanes/codex/loop.ts`: codex lane: loop (`CodexLane`, `extractCodexUsageMetrics`)
+- `src/lanes/codex/prompt.ts`: codex lane: prompt (`assembleCodexSystemPrompt`)
+- `src/lanes/codex/read_file.test.ts`: Test read file: offset is documented as the 1-based line Read uses, and passes through unchanged
+- `src/lanes/codex/reasoning.test.ts`: Test reasoning behavior
+- `src/lanes/codex/reasoning.ts`: codex lane: reasoning (`stripCodexReasoningFromBlock`, `codexReasoningForBlocks`)
+- `src/lanes/codex/stream_retry.test.ts`: Test stream retry: no retry after text
+- `src/lanes/codex/stream_retry.ts`: codex lane: stream retry (`streamCodexWithNoOutputRetry`)
+- `src/lanes/codex/tool_schema.test.ts`: Test tool schema: an optional array without items is sent as itself
+- `src/lanes/codex/tool_schema.ts`: codex lane: tool schema (`toCodexToolParameters`, `findCodexToolSchemaViolations`)
+- `src/lanes/codex/tool_schema_backstop.test.ts`: Test tool schema backstop: parses the tool from a rejection by name or by index
+- `src/lanes/codex/tools.ts`: codex lane: tools (`buildCodexFunctionDeclarations`, `buildCodexResponsesTools`)
+- `src/lanes/codex/turnState.ts`: codex lane: turn state (`CodexTurnState`, `CodexTurnStates`)
+- `src/lanes/codex/websocket.test.ts`: Test websocket: requests stream their events and reuse one connection
+- `src/lanes/codex/websocket.ts`: codex lane: websocket (`CodexWebSocketUnavailable`, `CodexWebSocketHttpError`)
+- `src/lanes/cursor/catalog.ts`: cursor lane: catalog (`isCursorModel`, `isCursorAutoModelId`)
+- `src/lanes/cursor/checksum.ts`: cursor lane: checksum (`hashed64Hex`, `cursorChecksum`)
+- `src/lanes/cursor/index.ts`: cursor lane: module interface (`initCursorLane`, `CursorLaneOptions`)
+- `src/lanes/cursor/loop.test.ts`: Test loop: Cursor thinking stream hands visible answer to text after &lt;/think&gt;
+- `src/lanes/cursor/loop.ts`: cursor lane: loop (`CursorLane`, `createCursorThinkingSplitState`)
+- `src/lanes/cursor/protobuf.test.ts`: Test protobuf: Cursor request preserves a provided conversation id
+- `src/lanes/cursor/protobuf.ts`: cursor lane: protobuf (`encodeVarint`, `decodeVarint`)
+- `src/lanes/cursor/request.test.ts`: Test request: Cursor rewrites shared tool ids in the injected system instructions
+- `src/lanes/cursor/request.ts`: cursor lane: request (`buildCursorBody`, `BuildCursorBodyParams`)
+- `src/lanes/cursor/tools.test.ts`: Test tools: Cursor exposes file and shell tools with native names
+- `src/lanes/cursor/tools.ts`: cursor lane: tools (`normalizeCursorSchemaToolInput`, `getCursorRegistrationByNativeName`)
+- `src/lanes/dispatcher.ts`: Register lanes and resolve model routes
+
+##### src/lanes/gemini
+
+- `src/lanes/gemini/account_notice.test.ts`: Test account notice: the verification link reaches the user whole, on a line of its own
+- `src/lanes/gemini/account_notice.ts`: gemini lane: account notice (`googleAccountNoticeContextFor`, `googleAccountNoticeFromDetails`)
+- `src/lanes/gemini/antigravity_abort.test.ts`: Test antigravity abort behavior
+- `src/lanes/gemini/antigravity_account_request.test.ts`: Test antigravity account request behavior
+- `src/lanes/gemini/antigravity_banner.test.ts`: Test antigravity banner: banner mentions TOS risk
+- `src/lanes/gemini/antigravity_banner.ts`: gemini lane: antigravity banner (`antigravityBannerHash`, `isAntigravityAcknowledged`)
+- `src/lanes/gemini/antigravity_cache.test.ts`: Test antigravity cache: pad generation is deterministic and memoized
+- `src/lanes/gemini/antigravity_cache.ts`: gemini lane: antigravity cache (`antigravityBuildId`, `appendAntigravityCacheDebugRow`)
+- `src/lanes/gemini/antigravity_cache_stream.test.ts`: Test antigravity cache stream behavior
+- `src/lanes/gemini/antigravity_cache_transport.test.ts`: Test antigravity cache transport behavior
+- `src/lanes/gemini/antigravity_claude_keepalive.test.ts`: Test antigravity claude keepalive: refreshes every interval until the window closes
+- `src/lanes/gemini/antigravity_claude_keepalive.ts`: gemini lane: antigravity claude keepalive (`antigravityClaudeKeepAliveWindowMs`, `cancelAntigravityClaudeKeepAlive`)
+- `src/lanes/gemini/antigravity_claude_lane.test.ts`: Test antigravity claude lane: a SAFETY finish with no output is a refusal
+- `src/lanes/gemini/antigravity_connection.ts`: gemini lane: antigravity connection (`AntigravityConnection`, `observeAntigravityConnections`)
+- `src/lanes/gemini/antigravity_file_writes.test.ts`: Test antigravity file writes: Gemini on Antigravity gets the rules right after the tool-usage rules
+- `src/lanes/gemini/antigravity_flags.ts`: gemini lane: antigravity flags (`antigravitySwitchOn`)
+- `src/lanes/gemini/antigravity_headers.test.ts`: Test antigravity headers: generateContent headers advertise the current Antigravity API version
+- `src/lanes/gemini/antigravity_keepalive.ts`: gemini lane: antigravity keepalive (`loadNpmUndici`, `antigravityKeepAliveRequested`)
+- `src/lanes/gemini/antigravity_latency.test.ts`: Test antigravity latency: Antigravity Gemini low keeps reasoning level and streams thought summaries by default
+- `src/lanes/gemini/antigravity_network_retry.test.ts`: Test antigravity network retry behavior
+- `src/lanes/gemini/antigravity_quota_retry.test.ts`: Test antigravity quota retry: stream disconnect before first output is recovered on daily with identical bytes
+- `src/lanes/gemini/antigravity_report_affinity.test.ts`: Test antigravity report affinity behavior
+- `src/lanes/gemini/antigravity_retry.ts`: gemini lane: antigravity retry (`markAntigravityRetryHandled`, `isAntigravityRetryHandled`)
+- `src/lanes/gemini/antigravity_retry_lane.test.ts`: Test antigravity retry lane behavior
+- `src/lanes/gemini/antigravity_signatures.test.ts`: Test antigravity signatures: Claude 4.6 adaptive thinking becomes a budget the bridge honors
+- `src/lanes/gemini/antigravity_slow_setup.test.ts`: Test antigravity slow setup: retired 30s override cannot restart a healthy daily request
+- `src/lanes/gemini/antigravity_system_text.test.ts`: Test antigravity system text: Tau's prompt texts hold each refused sentence once
+- `src/lanes/gemini/antigravity_system_text.ts`: gemini lane: antigravity system text (`antigravityAcceptedSystemText`, `antigravityFileWriteRules`)
+- `src/lanes/gemini/antigravity_trace.test.ts`: Test antigravity trace behavior
+- `src/lanes/gemini/antigravity_trace.ts`: gemini lane: antigravity trace (`compareAntigravityWirePrompt`, `startAntigravityDispatchTrace`)
+- `src/lanes/gemini/antigravity_trajectory.test.ts`: Test antigravity trajectory behavior
+- `src/lanes/gemini/antigravity_trajectory.ts`: gemini lane: antigravity trajectory (`antigravityTrajectoryRequested`, `antigravityTrajectoryForAttempt`)
+- `src/lanes/gemini/antigravity_transport.ts`: gemini lane: antigravity transport (`AntigravityTransport`, `describeAntigravityTransport`)
+- `src/lanes/gemini/api.ts`: gemini lane: api (`parseGeminiApiSSE`, `GeminiApiError`)
+- `src/lanes/gemini/api_cache.test.ts`: Test api cache: parses multi-line final usage event with cache reads
+- `src/lanes/gemini/api_sse.ts`: gemini lane: api sse (`parseGeminiApiSSE`)
+- `src/lanes/gemini/ask_user_tool.test.ts`: Test ask user tool: wraps Gemini shorthand question into AskUserQuestion questions array
+- `src/lanes/gemini/image_tool_result.test.ts`: Test image tool result: canonical tool_result message shape is valid ProviderMessage\[\]
+- `src/lanes/gemini/index.ts`: gemini lane: module interface (`initGeminiLane`, `geminiLane`)
+- `src/lanes/gemini/lazy_tools.test.ts`: Test lazy tools: extracts loaded names from ToolSearch tool_reference results
+- `src/lanes/gemini/lazy_tools.ts`: gemini lane: lazy tools (`shouldUseGeminiNativeLazyTools`, `selectGeminiToolsForRequest`)
+- `src/lanes/gemini/loop.ts`: gemini lane: loop (`GeminiLane`, `geminiLane`)
+- `src/lanes/gemini/prompt.ts`: gemini lane: prompt (`assembleGeminiSystemPrompt`, `buildGeminiSystemInstruction`)
+- `src/lanes/gemini/quota.test.ts`: Test quota: 403 cloudaicompanion → auth-stale + reonboard case
+- `src/lanes/gemini/quota.ts`: gemini lane: quota (`safeGoogleLink`, `parseGoogleErrorDetails`)
+- `src/lanes/gemini/read_range.test.ts`: Test read range: start_line/end_line map to the same lines in shared Read (offset is 1-based)
+- `src/lanes/gemini/replace_guidance.test.ts`: Test replace guidance: replace asks for small edits, split when the change is large
+- `src/lanes/gemini/rotation.ts`: gemini lane: rotation (`familyForAntigravityModel`, `AntigravityRotation`)
+- `src/lanes/gemini/signature_carrier.ts`: gemini lane: signature carrier (`SignatureCarrier`, `partThoughtSignature`)
+- `src/lanes/gemini/thinking.ts`: gemini lane: thinking (`resolveThinkingBudget`, `isAntigravityClaudeBudgetModel`)
+- `src/lanes/gemini/tool_schema_quarantine.test.ts`: Test tool schema quarantine behavior
+- `src/lanes/gemini/tools.ts`: gemini lane: tools (`readRangeFromLines`, `linesFromReadRange`)
+- `src/lanes/gemini/truncation.test.ts`: Test truncation: drops the call left uncommitted at MAX_TOKENS
+- `src/lanes/gemini/validated_mode.test.ts`: Test validated mode: summary labels required fields REQUIRED
+- `src/lanes/index.ts`: Initialize provider lanes and expose routing operations
+- `src/lanes/kilo/cache.test.ts`: Test cache: stamps the system prompt and last two user messages
+- `src/lanes/kilo/cache.ts`: kilo lane: cache (`applyKiloCacheBreakpoints`)
+- `src/lanes/kilo/catalog.ts`: kilo lane: catalog (`isKiloFreeId`, `KILO_FALLBACK_MODELS`)
+- `src/lanes/kilo/index.ts`: kilo lane: module interface (`initKiloLane`, `kiloLane`)
+- `src/lanes/kilo/loop.ts`: kilo lane: loop (`KiloLane`, `kiloLane`)
+- `src/lanes/kilo/tool_args.test.ts`: Test tool args: parses AskUserQuestion.questions when Kilo emits a JSON string
+- `src/lanes/kilo/tool_args.ts`: kilo lane: tool args (`kiloToolCallKey`, `parseKiloToolCallKey`)
+- `src/lanes/kiro/catalog.ts`: kiro lane: catalog (`normalizeKiroModelId`, `isKiroModel`)
+- `src/lanes/kiro/eventstream.ts`: kiro lane: eventstream (`parseFrames`, `KiroEvent`)
+- `src/lanes/kiro/index.ts`: kiro lane: module interface (`initKiroLane`, `KiroLaneOptions`)
+- `src/lanes/kiro/kiro.test.ts`: Test kiro: parses DSML function blocks into JSON inputs
+- `src/lanes/kiro/loop.ts`: kiro lane: loop (`KiroLane`, `kiroLane`)
+- `src/lanes/kiro/payload_guards.ts`: kiro lane: payload guards (`checkKiroPayloadSize`, `trimKiroPayloadToLimit`)
+- `src/lanes/kiro/request.ts`: kiro lane: request (`buildKiroPayload`, `KiroPayload`)
+- `src/lanes/kiro/tool_names.ts`: kiro lane: tool names (`sanitizeKiroToolName`, `toKiroToolName`)
+
+##### src/lanes/openai-compat
+
+- `src/lanes/openai-compat/agent_session_isolation.test.ts`: Test agent session isolation: reads the working directory an environment block states, and nothing else
+- `src/lanes/openai-compat/alibaba.test.ts`: Test alibaba: reads context window, output cap and tools off models.dev
+- `src/lanes/openai-compat/cache_debug.test.ts`: Test cache debug: clean prefix extension returns -1
+- `src/lanes/openai-compat/cache_debug.ts`: openai-compat lane: cache debug (`isCompatCacheDebugEnabled`, `compatCacheDebugKey`)
+- `src/lanes/openai-compat/capabilities.ts`: openai-compat lane: capabilities (`resolveCapabilities`, `resolveEditFormat`)
+- `src/lanes/openai-compat/copilot_cache.test.ts`: Test copilot cache: MiniMax /models bypasses the compat catalog cache
+- `src/lanes/openai-compat/deepseek_base_url.test.ts`: Test deepseek base url: DEEPSEEK_BASE_URL env override reaches the request path
+- `src/lanes/openai-compat/deepseek_cache_prefix.test.ts`: Test deepseek cache prefix: the marker never reaches the wire
+- `src/lanes/openai-compat/deepseek_history.test.ts`: Test deepseek history: attaches pending thinking as reasoning_content on DeepSeek tool calls
+- `src/lanes/openai-compat/direct_history.ts`: openai-compat lane: direct history (`buildDirectHistory`, `convertDirectHistory`)
+- `src/lanes/openai-compat/direct_providers.test.ts`: Test direct providers: latest native models have exact contexts and supported thinking ladders
+- `src/lanes/openai-compat/groq_tool_policy.ts`: openai-compat lane: groq tool policy (`isSmallTierGroqModel`, `isToolKeptByGroqSmallTierFilter`)
+- `src/lanes/openai-compat/index.ts`: openai-compat lane: module interface (`initOpenAICompatLane`, `openaiCompatLane`)
+- `src/lanes/openai-compat/lazy_tools.test.ts`: Test lazy tools: keeps undiscovered deferred tools out of request schemas
+- `src/lanes/openai-compat/lazy_tools.ts`: openai-compat lane: lazy tools (`selectOpenAICompatToolsForRequest`, `extractOpenAICompatLoadedToolNames`)
+- `src/lanes/openai-compat/local_model_requests.test.ts`: Test local model requests: Ollama, a model on this machine
+- `src/lanes/openai-compat/local_model_settings.test.ts`: Test local model settings: which requests are local
+- `src/lanes/openai-compat/local_model_settings.ts`: openai-compat lane: local model settings (`isLocalModelRequest`, `resolveLocalSampling`)
+- `src/lanes/openai-compat/loop.ts`: openai-compat lane: loop (`OpenAICompatLane`, `resolveCompatSmallFastModel`)
+- `src/lanes/openai-compat/lxd.test.ts`: Test lxd: drops the image and speech rows from a /v1/models payload
+- `src/lanes/openai-compat/meta.test.ts`: Test meta: snapshot lists the agent-capable Muse text models, newest first
+- `src/lanes/openai-compat/meta_responses.ts`: openai-compat lane: meta responses (`metaApiModelId`, `splitMetaSystem`)
+- `src/lanes/openai-compat/mimo.test.ts`: Test mimo: ships the documented chat rows, newest first
+- `src/lanes/openai-compat/mistral.test.ts`: Test mistral: curated models, exact limits, modalities and offline prices agree
+- `src/lanes/openai-compat/mistral_cache_debug.test.ts`: Test mistral cache debug: disabled diagnostics and every other provider are no-ops
+- `src/lanes/openai-compat/mistral_cache_debug.ts`: openai-compat lane: mistral cache debug (`MistralCacheDebug`, `beginMistralCacheDebug`)
+- `src/lanes/openai-compat/network_retry.test.ts`: Test network retry behavior
+- `src/lanes/openai-compat/nim_tool_policy.ts`: openai-compat lane: nim tool policy (`areNimOptimizationsDisabled`, `isNimFastToolFilterActive`)
+- `src/lanes/openai-compat/opencode_anthropic_route.ts`: openai-compat lane: opencode anthropic route (`openCodeRouteFor`, `isOpenAIReasoningModel`)
+- `src/lanes/openai-compat/opencode_go.test.ts`: Test opencode go behavior
+- `src/lanes/openai-compat/opencode_google.ts`: openai-compat lane: opencode google (`convertJsonSchemaToGeminiSchema`, `buildOpenCodeGeminiBody`)
+- `src/lanes/openai-compat/opencode_responses.ts`: openai-compat lane: opencode responses (`buildOpenCodeResponsesBody`, `convertMessagesToResponsesInput`)
+- `src/lanes/openai-compat/opencode_routes.test.ts`: Test opencode routes: each row goes to the route of the SDK models.dev names for it
+- `src/lanes/openai-compat/opencode_zen.test.ts`: Test opencode zen: Zen maps real tools and history, restores calls, and preserves arguments, usage and caller data
+- `src/lanes/openai-compat/opencode_zen.ts`: openai-compat lane: opencode zen (`isOpencodeAnonymousModelId`, `streamOpenCodeZen`)
+- `src/lanes/openai-compat/openrouter_boundary.test.ts`: Test openrouter boundary: the marker never reaches the wire
+- `src/lanes/openai-compat/openrouter_context.test.ts`: Test openrouter context: a fork on the conversation session sends the conversation prompt and tool order
+- `src/lanes/openai-compat/openrouter_context.ts`: openai-compat lane: openrouter context (`openRouterContextKey`, `freezeOpenRouterSystem`)
+- `src/lanes/openai-compat/openrouter_gemini_cache.test.ts`: Test openrouter gemini cache: routes google/gemini through OpenRouter with stable cache affinity fields
+- `src/lanes/openai-compat/openrouter_guardrail_error.test.ts`: Test openrouter guardrail error: names the model, the reason and the settings page
+- `src/lanes/openai-compat/openrouter_reasoning.ts`: openai-compat lane: openrouter reasoning (`OpenRouterReasoning`, `OpenRouterReasoningCollector`)
+- `src/lanes/openai-compat/openrouter_reliability.test.ts`: Test openrouter reliability: ID migration requires native transcript provenance and explicit originals take precedence
+- `src/lanes/openai-compat/openrouter_retry.ts`: openai-compat lane: openrouter retry (`retryOpenRouterStream`, `OpenRouterAttempt`)
+- `src/lanes/openai-compat/openrouter_sse.ts`: openai-compat lane: openrouter sse (`openRouterCompletionAsSSE`, `OpenRouterSSEDecoder`)
+- `src/lanes/openai-compat/openrouter_strict_retry.test.ts`: Test openrouter strict retry: the first request is sent as-is, with optional parameters optional
+- `src/lanes/openai-compat/openrouter_tool_ids.ts`: openai-compat lane: openrouter tool ids (`openRouterToolIdMap`, `restoreOpenRouterToolIdMetadata`)
+- `src/lanes/openai-compat/openrouter_tools.ts`: openai-compat lane: openrouter tools (`OpenRouterToolCallError`, `OpenRouterUpstreamError`)
+- `src/lanes/openai-compat/openrouter_usage.ts`: openai-compat lane: openrouter usage (`openRouterInputUsage`)
+- `src/lanes/openai-compat/or_gemini_cache.ts`: openai-compat lane: or gemini cache (`isGeminiOnOpenRouter`, `pickGeminiOpenRouterAnchorIndex`)
+- `src/lanes/openai-compat/prompt.ts`: openai-compat lane: prompt (`assembleOpenAICompatPrompt`)
+- `src/lanes/openai-compat/shell_descriptions.test.ts`: Test shell descriptions: Bash description is byte-stable across two renders on the same input
+- `src/lanes/openai-compat/shell_descriptions.ts`: openai-compat lane: shell descriptions (`getCompatShellDescription`, `CompatShellDescriptionCtx`)
+- `src/lanes/openai-compat/shell_descriptions_types.ts`: openai-compat lane: shell descriptions types (`POSIXShellEdition`)
+- `src/lanes/openai-compat/single_shell.ts`: openai-compat lane: single shell (`filterToSingleShell`, `pickPreferredShell`)
+- `src/lanes/openai-compat/sse_payloads.ts`: openai-compat lane: sse payloads (`readSseDataPayloads`)
+- `src/lanes/openai-compat/tool_call_ids.test.ts`: Test tool call ids: tool-call ids the server left out
+- `src/lanes/openai-compat/tools.ts`: openai-compat lane: tools (`selectEditToolSet`, `buildOpenAICompatFunctions`)
+- `src/lanes/openai-compat/transformers.test.ts`: Test transformers: execute_command exposes tracked background execution
+- `src/lanes/openai-compat/transformers/agentrouter.ts`: openai-compat lane: agentrouter (`agentrouterTransformer`)
+- `src/lanes/openai-compat/transformers/alibaba.ts`: openai-compat lane: alibaba (`alibabaTransformer`)
+- `src/lanes/openai-compat/transformers/base.ts`: openai-compat lane: base (`TransformContext`, `HeaderContext`)
+- `src/lanes/openai-compat/transformers/cline.ts`: openai-compat lane: cline (`clineTransformer`)
+- `src/lanes/openai-compat/transformers/cloudflare.ts`: openai-compat lane: cloudflare (`cloudflareTransformer`)
+- `src/lanes/openai-compat/transformers/copilot.ts`: openai-compat lane: copilot (`isCopilotToolFollowUp`, `copilotTransformer`)
+- `src/lanes/openai-compat/transformers/deepseek.ts`: openai-compat lane: deepseek (`sanitizeDeepSeekToolCallAdjacency`, `deepseekTransformer`)
+- `src/lanes/openai-compat/transformers/fireworks.ts`: openai-compat lane: fireworks (`fireworksTransformer`)
+- `src/lanes/openai-compat/transformers/generic.ts`: openai-compat lane: generic (`genericTransformer`)
+- `src/lanes/openai-compat/transformers/glm.ts`: openai-compat lane: glm (`glmTransformer`)
+- `src/lanes/openai-compat/transformers/groq.ts`: openai-compat lane: groq (`groqTransformer`)
+- `src/lanes/openai-compat/transformers/iflow.ts`: openai-compat lane: iflow (`iflowTransformer`)
+- `src/lanes/openai-compat/transformers/index.ts`: openai-compat lane: transformers (`getTransformer`, `TRANSFORMERS`)
+- `src/lanes/openai-compat/transformers/kilocode.ts`: openai-compat lane: kilocode (`kilocodeTransformer`)
+- `src/lanes/openai-compat/transformers/lmstudio.ts`: openai-compat lane: lmstudio (`lmStudioTransformer`)
+- `src/lanes/openai-compat/transformers/lxd.ts`: openai-compat lane: lxd (`lxdTransformer`)
+- `src/lanes/openai-compat/transformers/mimo.ts`: openai-compat lane: mimo (`mimoTransformer`)
+- `src/lanes/openai-compat/transformers/minimax.ts`: openai-compat lane: minimax (`minimaxTransformer`)
+- `src/lanes/openai-compat/transformers/mistral.ts`: openai-compat lane: mistral (`mistralTransformer`)
+- `src/lanes/openai-compat/transformers/modelrouter.ts`: openai-compat lane: modelrouter (`modelRouterTransformer`)
+- `src/lanes/openai-compat/transformers/moonshot.ts`: openai-compat lane: moonshot (`moonshotTransformer`)
+- `src/lanes/openai-compat/transformers/nim.ts`: openai-compat lane: nim (`rememberNimRefusesStreamOptions`, `rememberNimRefusesStrictTools`)
+- `src/lanes/openai-compat/transformers/ollama.ts`: openai-compat lane: ollama (`ollamaTransformer`)
+- `src/lanes/openai-compat/transformers/opencode-go.ts`: openai-compat lane: opencode go (`opencodeGoTransformer`)
+- `src/lanes/openai-compat/transformers/opencode.ts`: openai-compat lane: opencode (`buildOpencodeHeaders`, `opencodeTransformer`)
+- `src/lanes/openai-compat/transformers/openrouter.ts`: openai-compat lane: openrouter (`recordOpenRouterServedProvider`, `forgetOpenRouterServedProvider`)
+- `src/lanes/openai-compat/transformers/requesty.ts`: openai-compat lane: requesty (`requestyTransformer`)
+- `src/lanes/openai-compat/transformers/shared_types.ts`: openai-compat lane: shared types (`CacheControl`, `OpenAIChatMessage`)
+- `src/lanes/openai-compat/transformers/vercel.ts`: openai-compat lane: vercel (`vercelTransformer`)
+- `src/lanes/openai-compat/xai.test.ts`: Test xai: snapshot lists the agent-capable text models, newest first
+- `src/lanes/openai-compat/xai_responses.ts`: openai-compat lane: xai responses (`splitXaiSystem`, `toXaiFunctionTool`)
+- `src/lanes/provider-bridge.ts`: Adapt a lane to the base provider interface
+- `src/lanes/qwen/api.ts`: qwen lane: api (`QwenApiError`, `QwenApiClient`)
+- `src/lanes/qwen/index.ts`: qwen lane: module interface (`initQwenLane`, `qwenLane`)
+- `src/lanes/qwen/loop.ts`: qwen lane: loop (`QwenLane`, `convertHistoryToQwen`)
+- `src/lanes/qwen/oauth.ts`: qwen lane: oauth (`QwenCredentialsExpiredError`, `generatePKCE`)
+- `src/lanes/qwen/prompt.ts`: qwen lane: prompt (`assembleQwenSystemPrompt`)
+- `src/lanes/qwen/qwen.test.ts`: Test qwen: supportsModel qwen3-coder-plus
+- `src/lanes/qwen/token_manager.ts`: qwen lane: token manager (`QwenTokenManager`, `getQwenTokenManager`)
+- `src/lanes/qwen/tools.ts`: qwen lane: tools (`getQwenRegistrationByNativeName`, `getQwenRegistrationsByImplId`)
+
+##### src/lanes/shared
+
+- `src/lanes/shared/antigravityPeek.test.ts`: Test antigravity peek: reports no account when the store is empty
+- `src/lanes/shared/antigravity_auth.ts`: Shared lane logic: antigravity auth (`generatePKCE`, `buildAuthorizationUrl`)
+- `src/lanes/shared/apply_patch.test.ts`: Test apply patch: rejects missing begin marker
+- `src/lanes/shared/apply_patch.ts`: Shared lane logic: apply patch (`ApplyPatchParseError`, `parsePatch`)
+- `src/lanes/shared/attachment_blocks.test.ts`: Test attachment blocks: pasted image becomes a marker, never base64
+- `src/lanes/shared/cache_stability.test.ts`: Test cache stability: stable slot byte-identical when only volatile changes
+- `src/lanes/shared/cross_lane_parity.test.ts`: Test cross lane parity: shared MCP guidance under 512 bytes
+- `src/lanes/shared/gemini_schema.test.ts`: Test gemini schema: Claude Docs batch: array without items gets items {}
+- `src/lanes/shared/gemini_schema.ts`: Shared lane logic: gemini schema (`sanitizeGeminiToolParameters`, `geminiSafeToolName`)
+- `src/lanes/shared/health_score.test.ts`: Test health score: pickBest returns best-score among eligible
+- `src/lanes/shared/health_score.ts`: Shared lane logic: health score (`HealthScoreTracker`, `HealthSnapshot`)
+- `src/lanes/shared/invariants.test.ts`: Test invariants: gemini lane supports gemini-2.5-pro
+- `src/lanes/shared/lazy_tools_core.ts`: Shared lane logic: lazy tools core (`isAutoHundred`, `isDeferredProviderTool`)
+- `src/lanes/shared/mcp_bridge.test.ts`: Test mcp bridge: strips const inside nested properties\[N\].value.any_of\[i\]
+- `src/lanes/shared/mcp_bridge.ts`: Shared lane logic: mcp bridge (`sanitizeSchemaForLane`, `buildOpenAICompatToolUsageRules`)
+- `src/lanes/shared/media_blocks.ts`: Shared lane logic: media blocks (`isMediaBlock`, `describeUnsendableMedia`)
+- `src/lanes/shared/media_extract.ts`: Shared lane logic: media extract (`prefetchMediaText`, `unreadableReason`)
+- `src/lanes/shared/media_matrix.test.ts`: Test media matrix: images with no usable text are offered to a describer
+- `src/lanes/shared/memory_merge.ts`: Shared lane logic: memory merge (`loadMergedMemory`, `MergedMemory`)
+- `src/lanes/shared/provider_failure.test.ts`: Test provider failure behavior
+- `src/lanes/shared/provider_failure.ts`: Shared lane logic: provider failure (`providerFailureEvents`, `isProviderFailureBlock`)
+- `src/lanes/shared/read_source_maps.test.ts`: Test read source maps: Cursor protocol aliases retain the full-map option and schema
+- `src/lanes/shared/sandbox.ts`: Shared lane logic: sandbox (`runSandboxed`, `SandboxRequest`)
+- `src/lanes/shared/schema_positions.ts`: Shared lane logic: schema positions (`holdsSubschemas`, `walkSchemaByPosition`)
+- `src/lanes/shared/search_replace.test.ts`: Test search replace: parses a basic block
+- `src/lanes/shared/search_replace.ts`: Shared lane logic: search replace (`SearchReplaceParseError`, `parseSearchReplace`)
+- `src/lanes/shared/served_default.test.ts`: Test served default: a default the provider still serves stays
+- `src/lanes/shared/served_default.ts`: Shared lane logic: served default (`servedDefaultModel`)
+- `src/lanes/shared/session_store.ts`: Define optional Bun SQLite storage for lane data
+- `src/lanes/shared/shell_workdir.test.ts`: Test shell workdir: applyShellWorkdir maps every native key alias to workdir
+- `src/lanes/shared/shell_workdir.ts`: Shared lane logic: shell workdir (`shellWorkdirSchemaProperty`, `applyShellWorkdir`)
+- `src/lanes/shared/shim_deletion_readiness.test.ts`: Test shim deletion readiness behavior
+- `src/lanes/shared/system_slots.ts`: Shared lane logic: system slots (`renderStableSlot`, `stableFrom`)
+- `src/lanes/shared/tool_error_text.test.ts`: Test tool error text: a thrown error is wrapped, a success is untouched
+- `src/lanes/shared/tool_error_text.ts`: Shared lane logic: tool error text (`markFailedToolResults`)
+- `src/lanes/shared/tool_use_ir.test.ts`: Test tool use ir: bridge rejects a pre-event 429 during stream setup
+- `src/lanes/shared/truncation.test.ts`: Test truncation: isOutputCapTruncation accepts every wire spelling of the output cap
+- `src/lanes/shared/truncation.ts`: Shared lane logic: truncation (`isOutputCapTruncation`, `laneStopReason`)
+- `src/lanes/shared/vision_capability.ts`: Shared lane logic: vision capability (`recordModelVision`, `modelAcceptsImages`)
+- `src/lanes/shared/volatile_freeze.test.ts`: Test volatile freeze: freezes to the first non-empty value
+- `src/lanes/shared/volatile_freeze.ts`: Shared lane logic: volatile freeze (`freezeSessionVolatileText`, `volatileFreezeKey`)
+- `src/lanes/shared/working_directory.ts`: Shared lane logic: working directory (`statedWorkingDirectory`)
+- `src/lanes/tool_filter.ts`: Provider translation: tool filter (`filterProviderToolsForLane`, `filterSharedToolsForLane`)
+- `src/lanes/types.ts`: Provider translation contracts: types (`LaneProviderCallParams`, `LaneRunContext`)
+
+#### src/memdir
+
+- `src/memdir/findRelevantMemories.ts`: Memory files: find relevant memories (`findRelevantMemories`, `RelevantMemory`)
+- `src/memdir/memdir.ts`: Memory files: memdir (`truncateEntrypointContent`, `ensureMemoryDirExists`)
+- `src/memdir/memoryAge.ts`: Memory files: memory age (`memoryAge`, `memoryAgeDays`)
+- `src/memdir/memoryIndexGuard.ts`: Memory files: memory index guard (`getMemoryIndexWarning`)
+- `src/memdir/memoryScan.ts`: Memory files: memory scan (`scanMemoryFiles`, `formatMemoryManifest`)
+- `src/memdir/memoryTypes.ts`: Memory files: memory types (`MEMORY_TYPES`, `parseMemoryType`)
+- `src/memdir/paths.ts`: Memory files: paths (`isAutoMemoryEnabled`, `isSelfLearningEnabled`)
+- `src/memdir/teamMemPaths.ts`: Memory files: team mem paths (`PathTraversalError`, `isTeamMemoryEnabled`)
+- `src/memdir/teamMemPrompts.ts`: Memory files: team mem prompts (`buildCombinedMemoryPrompt`, `buildCompactCombinedMemoryPrompt`)
+
+#### src/migrations
+
+- `src/migrations/migrateAutoUpdatesToSettings.ts`: Settings migration: migrate auto updates to settings (`migrateAutoUpdatesToSettings`)
+- `src/migrations/migrateBypassPermissionsAcceptedToSettings.ts`: Settings migration: migrate bypass permissions accepted to settings (`migrateBypassPermissionsAcceptedToSettings`)
+- `src/migrations/migrateEnableAllProjectMcpServersToSettings.ts`: Settings migration: migrate enable all project mcp servers to settings (`migrateEnableAllProjectMcpServersToSettings`)
+- `src/migrations/migrateFennecToOpus.ts`: Settings migration: migrate fennec to opus (`migrateFennecToOpus`)
+- `src/migrations/migrateLegacyOpusToCurrent.ts`: Settings migration: migrate legacy opus to current (`migrateLegacyOpusToCurrent`)
+- `src/migrations/migrateOpusToOpus1m.ts`: Settings migration: migrate opus to opus1m (`migrateOpusToOpus1m`)
+- `src/migrations/migrateReplBridgeEnabledToRemoteControlAtStartup.ts`: Settings migration: migrate repl bridge enabled to remote control at startup (`migrateReplBridgeEnabledToRemoteControlAtStartup`)
+- `src/migrations/migrateSonnet1mToSonnet45.ts`: Settings migration: migrate sonnet1m to sonnet45 (`migrateSonnet1mToSonnet45`)
+- `src/migrations/migrateSonnet45ToSonnet46.ts`: Settings migration: migrate sonnet45 to sonnet46 (`migrateSonnet45ToSonnet46`)
+- `src/migrations/resetAutoModeOptInForDefaultOffer.ts`: Settings migration: reset auto mode opt in for default offer (`resetAutoModeOptInForDefaultOffer`)
+- `src/migrations/resetProToOpusDefault.ts`: Settings migration: reset pro to opus default (`resetProToOpusDefault`)
+
+#### src/moreright
+
+- `src/moreright/useMoreRight.tsx`: Stand in for an internal hook in external builds
+
+#### src/native-ts
+
+- `src/native-ts/color-diff/index.ts`: Local platform implementation: color diff (`ColorDiff`, `ColorFile`)
+- `src/native-ts/file-index/index.ts`: Local platform implementation: file index (`FileIndex`, `yieldToEventLoop`)
+- `src/native-ts/yoga-layout/enums.ts`: Local platform implementation: enums (`BoxSizing`, `Dimension`)
+- `src/native-ts/yoga-layout/index.ts`: Local platform implementation: yoga layout (`getYogaCounters`, `loadYoga`)
+
+#### src/outputStyles
+
+- `src/outputStyles/loadOutputStylesDir.ts`: Response style discovery: load output styles dir (`clearOutputStyleCaches`, `getOutputStyleDirStyles`)
+
+#### src/plugins
+
+- `src/plugins/builtinPlugins.ts`: Built-in plugins: builtin plugins (`registerBuiltinPlugin`, `isBuiltinPluginId`)
+- `src/plugins/bundled/index.ts`: Built-in plugins: bundled (`initBuiltinPlugins`)
+
+#### src/query
+
+- `src/query/config.ts`: Turn processing: config (`buildQueryConfig`, `QueryConfig`)
+- `src/query/deps.ts`: Wire production inference and compaction functions into the loop
+- `src/query/stopHooks.ts`: Turn processing: stop hooks (`handleStopHooks`)
+- `src/query/tokenBudget.ts`: Turn processing: token budget (`createBudgetTracker`, `checkTokenBudget`)
+
+#### src/remote
+
+- `src/remote/RemoteSessionManager.ts`: Remote session client: remote session manager (`RemoteSessionManager`, `createRemoteSessionConfig`)
+- `src/remote/SessionsWebSocket.ts`: Remote session client: sessions web socket (`SessionsWebSocket`, `SessionsWebSocketCallbacks`)
+- `src/remote/remotePermissionBridge.ts`: Remote session client: remote permission bridge (`createSyntheticAssistantMessage`, `createToolStub`)
+- `src/remote/sdkMessageAdapter.ts`: Remote session client: sdk message adapter (`convertSDKMessage`, `isSessionEndMessage`)
+
+#### src/schemas
+
+- `src/schemas/hooks.ts`: Runtime validation contracts: hooks (`stripUnsupportedHooks`, `HookCommandSchema`)
+
+#### src/screens
+
+- `src/screens/Doctor.tsx`: Terminal screen: doctor (`Doctor`)
+- `src/screens/REPL.tsx`: Coordinate interactive turns, tool decisions, messages and input
+- `src/screens/ResumeConversation.tsx`: Terminal screen: resume conversation (`ResumeConversation`)
+
+#### src/server
+
+- `src/server/createDirectConnectSession.ts`: Direct connection client: create direct connect session (`createDirectConnectSession`, `DirectConnectError`)
+- `src/server/directConnectManager.ts`: Direct connection client: direct connect manager (`DirectConnectSessionManager`, `DirectConnectConfig`)
+- `src/server/types.ts`: Direct connection client contracts: types (`connectResponseSchema`, `ServerConfig`)
+
+#### src/services
+
+- `src/services/AgentSummary/agentSummary.ts`: agent summary: agent summary (`startAgentSummarization`)
+- `src/services/MagicDocs/magicDocs.ts`: magic docs: magic docs (`clearTrackedMagicDocs`, `detectMagicDocHeader`)
+- `src/services/MagicDocs/prompts.ts`: magic docs: prompts (`buildMagicDocsUpdatePrompt`)
+- `src/services/PromptSuggestion/forkCacheGuard.test.ts`: Test fork cache guard: suppresses on Antigravity Gemini models
+- `src/services/PromptSuggestion/forkCacheGuard.ts`: prompt suggestion: fork cache guard (`getForkCacheSuppressReason`)
+- `src/services/PromptSuggestion/promptSuggestion.ts`: prompt suggestion: prompt suggestion (`getPromptVariant`, `shouldEnablePromptSuggestion`)
+- `src/services/PromptSuggestion/speculation.ts`: prompt suggestion: speculation (`prepareMessagesForInjection`, `isSpeculationEnabled`)
+- `src/services/SessionMemory/prompts.ts`: session memory: prompts (`loadSessionMemoryTemplate`, `loadSessionMemoryPrompt`)
+- `src/services/SessionMemory/sessionMemory.ts`: session memory: session memory (`resetLastMemoryMessageUuid`, `shouldExtractMemory`)
+- `src/services/SessionMemory/sessionMemoryUtils.ts`: session memory: session memory utils (`getLastSummarizedMessageId`, `setLastSummarizedMessageId`)
+- `src/services/analytics/config.ts`: Analytics: config (`isAnalyticsDisabled`, `isFeedbackSurveyDisabled`)
+- `src/services/analytics/datadog.ts`: Analytics: datadog (`shutdownDatadog`, `trackDatadogEvent`)
+- `src/services/analytics/firstPartyEventLogger.ts`: Analytics: first party event logger (`getEventSamplingConfig`, `shouldSampleEvent`)
+- `src/services/analytics/firstPartyEventLoggingExporter.ts`: Analytics: first party event logging exporter (`FirstPartyEventLoggingExporter`)
+- `src/services/analytics/growthbook.ts`: Analytics: growthbook (`onGrowthBookRefresh`, `hasGrowthBookEnvOverride`)
+- `src/services/analytics/index.ts`: Analytics: module interface (`stripProtoFields`, `attachAnalyticsSink`)
+- `src/services/analytics/metadata.ts`: Analytics: metadata (`sanitizeToolNameForAnalytics`, `isToolDetailsLoggingEnabled`)
+- `src/services/analytics/sink.ts`: Analytics: sink (`initializeAnalyticsGates`, `initializeAnalyticsSink`)
+- `src/services/analytics/sinkKillswitch.ts`: Analytics: sink killswitch (`isSinkKilled`, `SinkName`)
+
+##### src/services/api
+
+- `src/services/api/adapters/anthropic_to_gemini.ts`: Model API: anthropic to gemini (`sanitizeGeminiToolName`, `rememberGeminiToolRename`)
+- `src/services/api/adapters/anthropic_to_openai.ts`: Model API: anthropic to openai (`anthropicMessagesToOpenAI`, `coalesceConsecutiveMessages`)
+- `src/services/api/adapters/gemini_thought_cache.ts`: Model API: gemini thought cache (`storeThoughtSignature`, `getThoughtSignature`)
+- `src/services/api/adapters/gemini_to_anthropic.ts`: Model API: gemini to anthropic (`geminiMessageToAnthropic`, `geminiStreamToAnthropicEvents`)
+- `src/services/api/adapters/gemini_to_anthropic_cache.test.ts`: Test gemini to anthropic cache: non-streaming usage separates uncached input from cache reads
+- `src/services/api/adapters/openai_responses.test.ts`: Test openai responses: sends failure-prone schemas as their own contracts, non-strict
+- `src/services/api/adapters/openai_responses.ts`: Model API: openai responses (`extractInstructions`, `anthropicToResponsesInput`)
+- `src/services/api/adapters/openai_responses_schema.ts`: Model API: openai responses schema (`sanitizeResponsesToolParametersForOpenAI`, `toOpenAIStrictToolParameters`)
+- `src/services/api/adapters/openai_to_anthropic.test.ts`: Test openai to anthropic: a single finish chunk still ends the message as before
+- `src/services/api/adapters/openai_to_anthropic.ts`: Model API: openai to anthropic (`openAIMessageToAnthropic`, `openAIStreamToAnthropicEvents`)
+- `src/services/api/adapters/tool_schema_cache.test.ts`: Test tool schema cache: repairs a stringified array against the recorded schema
+- `src/services/api/adapters/tool_schema_cache.ts`: Model API: tool schema cache (`recordToolSchema`, `getParamType`)
+- `src/services/api/adminRequests.ts`: Model API: admin requests (`createAdminRequest`, `getMyAdminRequests`)
+- `src/services/api/antigravityAgentGate.test.ts`: Test antigravity agent gate: gate is OFF by default (no TAU_ANTIGRAVITY_MAX_CACHE)
+- `src/services/api/antigravityAgentGate.ts`: Model API: antigravity agent gate (`shouldSerializeAntigravityAgents`, `antigravityAgentGateBusy`)
+- `src/services/api/antigravityQuotaIdentity.test.ts`: Test antigravity quota identity: changing Antigravity login immediately hides the old account quota and backoff
+- `src/services/api/antigravityReplayGuard.test.ts`: Test antigravity replay guard behavior
+- `src/services/api/antigravityReplayGuard.ts`: Model API: antigravity replay guard (`shouldSuppressAntigravityReplay`)
+- `src/services/api/antigravityUsageCredential.test.ts`: Test antigravity usage credential: /usage and status bar use the OAuth login instead of a previous account store
+- `src/services/api/antigravityUsageParser.ts`: Model API: antigravity usage parser (`parseAntigravityUsage`, `parseAntigravityQuotaSummary`)
+- `src/services/api/auth/antigravity_refresh_disk_race.test.ts`: Test antigravity refresh disk race: a login changed in another process is observed before refresh save
+- `src/services/api/auth/antigravity_refresh_race.test.ts`: Test antigravity refresh race: an old Antigravity refresh cannot replace a newer login
+- `src/services/api/auth/api_key_manager.ts`: Model API: api key manager (`saveProviderKey`, `loadProviderKey`)
+- `src/services/api/auth/googleTokenPeek.test.ts`: Test google token peek: reads a token that is still good
+- `src/services/api/auth/googleTokenPeek.ts`: Model API: google token peek (`GoogleTokenPeek`, `readStoredGoogleToken`)
+- `src/services/api/auth/google_oauth.test.ts`: Test google oauth: uses the Antigravity HTTPS callback and complete scope set
+- `src/services/api/auth/google_oauth.ts`: Model API: google oauth (`mergeGoogleOAuthTokens`, `initiateAntigravityOAuth`)
+- `src/services/api/auth/oauth_services.ts`: Model API: oauth services (`startKiloCodeOAuth`, `getKiloCodeOAuthToken`)
+- `src/services/api/auth/openai_oauth.ts`: Model API: openai oauth (`startOpenAIOAuthFlow`, `refreshOpenAIToken`)
+- `src/services/api/auth/portOwners.ts`: Model API: port owners (`isReclaimableImage`, `localAddressPort`)
+- `src/services/api/auth/provider_auth.ts`: Model API: provider auth (`resolveProviderAuth`, `startProviderOAuth`)
+- `src/services/api/bootstrap.ts`: Model API: bootstrap (`fetchBootstrapData`)
+- `src/services/api/cacheAffinity.test.ts`: Test cache affinity: keeps the root Antigravity session for main-thread calls
+- `src/services/api/cacheAffinity.ts`: Model API: cache affinity (`providerUsesStableRequestSession`, `registerForkedAgent`)
+- `src/services/api/claude.ts`: Prepare model requests and process streamed and non-streamed responses
+- `src/services/api/client.ts`: Select SDK clients or a provider shim using configuration and credentials
+- `src/services/api/dumpPrompts.ts`: Model API: dump prompts (`getLastApiRequests`, `clearApiRequestCache`)
+- `src/services/api/emptyToolInput.ts`: Model API: empty tool input (`EmptyToolInputSettler`, `settleEmptyToolInputs`)
+- `src/services/api/emptyUsage.ts`: Model API: empty usage (`EMPTY_USAGE`)
+- `src/services/api/errorUtils.ts`: Model API: error utils (`extractConnectionErrorDetails`, `getSSLErrorHint`)
+- `src/services/api/errors.ts`: Model API: errors (`startsWithApiErrorPrefix`, `isPromptTooLongMessage`)
+- `src/services/api/filesApi.ts`: Model API: files api (`downloadFile`, `buildDownloadPath`)
+- `src/services/api/fireworksBillingParser.ts`: Model API: fireworks billing parser (`parseFireworksBillingSummary`, `sumFireworksSpendSince`)
+- `src/services/api/firstTokenDate.ts`: Model API: first token date (`fetchAndStoreClaudeCodeFirstTokenDate`)
+- `src/services/api/grove.ts`: Model API: grove (`markGroveNoticeViewed`, `updateGroveSettings`)
+- `src/services/api/logging.ts`: Model API: logging (`logAPIQuery`, `logAPIError`)
+- `src/services/api/metaAccount.ts`: Model API: meta account (`metaApiKeyFromEnv`, `metaBaseUrlFromEnv`)
+- `src/services/api/metricsOptOut.ts`: Model API: metrics opt out (`checkMetricsEnabled`)
+- `src/services/api/overageCreditGrant.ts`: Model API: overage credit grant (`getCachedOverageCreditGrant`, `invalidateOverageCreditGrantCache`)
+- `src/services/api/promptCacheBreakDetection.ts`: Model API: prompt cache break detection (`recordPromptState`, `checkResponseForCacheBreak`)
+- `src/services/api/providerQuotaCache.test.ts`: Test provider quota cache: covers the providers that publish an account balance
+- `src/services/api/providerQuotaCache.ts`: Model API: provider quota cache (`subscribeProviderQuota`, `hasBalance`)
+- `src/services/api/providerRateLimits.test.ts`: Test provider rate limits: parses the standard x-ratelimit family off a response
+- `src/services/api/providerRateLimits.ts`: Model API: provider rate limits (`getProviderRateLimits`, `resetProviderRateLimits`)
+- `src/services/api/providerRetryBudget.ts`: Model API: provider retry budget (`ProviderRetryBudget`, `getProviderSetupWindow`)
+- `src/services/api/providerRouting.ts`: Model API: provider routing (`resolveEffectiveAPIProvider`)
+- `src/services/api/providerUsage.test.ts`: Test provider usage: shares the Antigravity Gemini quota display pool
+- `src/services/api/providerUsage.ts`: Model API: provider usage (`fetchAllProviderUsage`, `fetchProviderUsageFor`)
+- `src/services/api/providerUsageCoverage.ts`: Model API: provider usage coverage (`hasProviderUsageReporter`, `PROVIDERS_WITH_USAGE_REPORTERS`)
+- `src/services/api/providers/alibaba_provider.ts`: Model API: alibaba provider (`AlibabaProvider`)
+- `src/services/api/providers/antigravity_project_cache.test.ts`: Test antigravity project cache: an ownerless legacy project is rediscovered using the request credential
+- `src/services/api/providers/base_provider.ts`: Model API: base provider (`BaseProvider`, `buildProviderStreamResult`)
+- `src/services/api/providers/commandcode_provider.ts`: Model API: commandcode provider (`CommandCodeProvider`, `commandCodeWireForModel`)
+- `src/services/api/providers/commandcode_usage.ts`: Model API: commandcode usage (`CommandCodeUsageAccumulator`, `readCommandCodeUsage`)
+- `src/services/api/providers/compat_chat_provider.ts`: Model API: compat chat provider (`CompatChatProvider`)
+- `src/services/api/providers/deepseek_provider.ts`: Model API: deepseek provider (`DeepSeekProvider`)
+- `src/services/api/providers/direct_chat_provider.ts`: Model API: direct chat provider (`DirectChatProvider`)
+- `src/services/api/providers/gemini_cache.test.ts`: Test gemini cache: returns cache creation token count only on cold create
+- `src/services/api/providers/gemini_cache.ts`: Model API: gemini cache (`getOrCreateCacheWithUsage`, `getOrCreateCache`)
+- `src/services/api/providers/gemini_code_assist.test.ts`: Test gemini code assist: wire normalization leaves caller configuration and Claude history unchanged
+- `src/services/api/providers/gemini_code_assist.ts`: Model API: gemini code assist (`codeAssistGenerationBase`, `codeAssistGenerationBases`)
+- `src/services/api/providers/gemini_provider.ts`: Model API: gemini provider (`GeminiProvider`, `resolvePersistedShowPro`)
+- `src/services/api/providers/glm_provider.ts`: Model API: glm provider (`GlmProvider`)
+- `src/services/api/providers/groq_provider.ts`: Model API: groq provider (`GroqProvider`)
+- `src/services/api/providers/lxd_provider.ts`: Model API: lxd provider (`LxdProvider`)
+- `src/services/api/providers/mimo_provider.ts`: Model API: mimo provider (`MimoProvider`)
+- `src/services/api/providers/minimax_provider.ts`: Model API: minimax provider (`MiniMaxProvider`)
+- `src/services/api/providers/moonshot_provider.ts`: Model API: moonshot provider (`MoonshotProvider`)
+- `src/services/api/providers/nativeLaneReadiness.ts`: Model API: native lane readiness (`installNativeLaneReadinessResolver`, `providerWillUseNativeLane`)
+- `src/services/api/providers/nim_provider.ts`: Model API: nim provider (`NimProvider`)
+- `src/services/api/providers/ollama_provider.ts`: Model API: ollama provider (`OllamaProvider`)
+- `src/services/api/providers/openai_provider.test.ts`: Test openai provider: shows only the current curated OpenAI GPT-6.3, GPT-6.2, GPT-6.1, GPT-6 and GPT-5.6 models
+- `src/services/api/providers/openai_provider.ts`: Model API: openai provider (`OpenAIProvider`)
+- `src/services/api/providers/openrouter_provider.ts`: Model API: openrouter provider (`OpenRouterProvider`)
+- `src/services/api/providers/providerShim.ts`: Present provider implementations through the shared client interface
+- `src/services/api/providers/reasoning_history.ts`: Model API: reasoning history (`preserveToolCallReasoning`)
+- `src/services/api/providers/sanitizeProviderMessages.test.ts`: Test sanitize provider messages: keeps safe tool ids unchanged
+- `src/services/api/providers/sanitizeProviderMessages.ts`: Model API: sanitize provider messages (`sanitizeProviderMessagesForNonCursorTransport`)
+- `src/services/api/referral.ts`: Model API: referral (`fetchReferralEligibility`, `fetchReferralRedemptions`)
+- `src/services/api/sessionIngress.ts`: Model API: session ingress (`appendSessionLog`, `getSessionLogs`)
+- `src/services/api/transport_error.test.ts`: Test transport error behavior
+- `src/services/api/transport_error.ts`: Model API: transport error (`isAbortError`, `getAPIUserAbortError`)
+- `src/services/api/ultrareviewQuota.ts`: Model API: ultrareview quota (`fetchUltrareviewQuota`, `UltrareviewQuotaResponse`)
+- `src/services/api/usage.ts`: Model API: usage (`fetchUtilization`, `RateLimit`)
+- `src/services/api/withRetry.ts`: Model API: with retry (`withRetry`, `CannotRetryError`)
+- `src/services/api/withRetry_provider_budget.test.ts`: Test with retry provider budget: cancellation still takes precedence over an exhausted native retry
+- `src/services/api/xaiAccount.ts`: Model API: xai account (`getXaiManagementKey`, `parseXaiApiKeyInfo`)
+- `src/services/autoDream/autoDream.ts`: Memory consolidation: auto dream (`initAutoDream`, `executeAutoDream`)
+- `src/services/autoDream/config.ts`: Memory consolidation: auto dream config (`isAutoDreamEnabled`)
+- `src/services/autoDream/consolidationLock.ts`: Memory consolidation: consolidation lock (`readLastConsolidatedAt`, `tryAcquireConsolidationLock`)
+- `src/services/autoDream/consolidationPrompt.ts`: Memory consolidation: consolidation prompt (`buildConsolidationPrompt`)
+- `src/services/awaySummary.ts`: Application service: away summary (`generateAwaySummary`)
+
+##### src/services/browser
+
+- `src/services/browser/browserFrames.live.test.ts`: Test browser frames live: real OOPIF exists and the top observation exposes its frame ref
+- `src/services/browser/browserInput.test.ts`: Test browser input behavior
+- `src/services/browser/browserSession.test.ts`: Test browser session: uses trusted events and focus verification without polling
+- `src/services/browser/browserSession.ts`: Browser control: browser session (`resolveClickTarget`, `formatConsoleEntries`)
+- `src/services/browser/cdp.test.ts`: Test cdp: a page that is busy costs its time once, then every question ends soon
+- `src/services/browser/cdp.ts`: Browser control: cdp (`CdpError`, `PageSilentError`)
+- `src/services/browser/chromeLauncher.ts`: Browser control: chrome launcher (`findBrowserExecutable`, `getBrowserProfileDir`)
+- `src/services/browser/effects.test.ts`: Test effects: returns the documented shape and mints a document id
+- `src/services/browser/effects.ts`: Browser control: effects (`isMutatingAction`, `buildStateProbeScript`)
+- `src/services/browser/extract.test.ts`: Test extract: parses text, attribute and self forms
+- `src/services/browser/extract.ts`: Browser control: extract (`parseFieldSpec`, `buildExtractScript`)
+- `src/services/browser/flowParameters.test.ts`: Test flow parameters: safe recording and persistence
+- `src/services/browser/flowRunner.test.ts`: Test flow runner: a ref click is recorded by the label it stood for, never by the id
+- `src/services/browser/flowRunner.ts`: Browser control: flow runner (`buildStepFromAction`, `resolveRecordedTarget`)
+- `src/services/browser/flowSafety.ts`: Browser control: flow safety (`isSensitiveFlowField`, `containsFlowSecret`)
+- `src/services/browser/flows.test.ts`: Test flows: normalises ordinary names
+- `src/services/browser/flows.ts`: Browser control: flows (`sanitizeFlowName`, `flowsDir`)
+- `src/services/browser/frames.test.ts`: Test frames: frame focus is independent for each tab
+- `src/services/browser/frames.ts`: Browser control: frames (`FrameRouter`, `FrameScope`)
+- `src/services/browser/httpRung.test.ts`: Test http rung: platform tokens follow the host, never a pinned OS
+- `src/services/browser/httpRung.ts`: Browser control: http rung (`hostPlatformTokens`, `buildRequestHeaders`)
+- `src/services/browser/imageMeta.test.ts`: Test image meta: reads PNG dimensions out of IHDR
+- `src/services/browser/imageMeta.ts`: Browser control: image meta (`ImageMeta`, `hashBytes`)
+- `src/services/browser/measure.test.ts`: Test measure: parses rgb, rgba, hex, shorthand hex and transparent
+- `src/services/browser/measure.ts`: Browser control: measure (`formatMeasure`, `getColorHelpers`)
+- `src/services/browser/pageLooks.ts`: Browser control: page looks (`SpotsNow`, `PAGE_LOOKS_JS`)
+- `src/services/browser/pageRows.test.ts`: Test page rows: a row is found where it stands now
+- `src/services/browser/pageRows.ts`: Browser control: page rows (`PAGE_ROWS_JS`, `NOTE_MEANINGS_JS`)
+- `src/services/browser/pageScripts.test.ts`: Test page scripts: caps very long text with an ellipsis
+- `src/services/browser/pageScripts.ts`: Browser control: page scripts (`stealthPlatformFromUserAgent`, `buildStealthScript`)
+- `src/services/browser/pageWatch.ts`: Browser control: page watch (`leadsOut`, `buildQuietScript`)
+- `src/services/browser/pick.test.ts`: Test pick: compiles whatever the hint holds
+- `src/services/browser/pick.ts`: Browser control: pick (`buildPickScript`, `formatPicked`)
+- `src/services/browser/riskClassifier.test.ts`: Test risk classifier: flags "Pay now" as payment
+- `src/services/browser/riskClassifier.ts`: Browser control: risk classifier (`classifyBrowserRisk`, `brakeWords`)
+- `src/services/browser/secrets.test.ts`: Test secrets: an api key keeps only its public prefix
+- `src/services/browser/secrets.ts`: Browser control: secrets (`looksLikeCredential`, `notAPlaceholder`)
+- `src/services/browser/shownPointer.test.ts`: Test shown pointer: it glides to the spot, turns to the pressing colour at once, and back a moment after
+- `src/services/browser/shownPointer.ts`: Browser control: shown pointer (`ShownPointer`)
+- `src/services/browser/strokes.test.ts`: Test strokes: every M begins a new stroke
+- `src/services/browser/strokes.ts`: Browser control: strokes (`strokesOf`, `stopsOf`)
+- `src/services/browser/surfaceLadder.test.ts`: Test surface ladder behavior
+- `src/services/browser/surfaceLadder.ts`: Browser control: surface ladder (`runSurfaceLadder`, `LadderSessionLike`)
+- `src/services/browser/watch.test.ts`: Test watch: parses bare kinds and kinds with arguments
+- `src/services/browser/watch.ts`: Browser control: watch (`isEventCondition`, `parseWatchSpec`)
+- `src/services/claudeAiLimits.ts`: Application service: claude ai limits (`getRateLimitDisplayName`, `ClaudeAILimits`)
+- `src/services/claudeAiLimitsHook.ts`: Application service: claude ai limits hook (`useClaudeAiLimits`)
+
+##### src/services/compact
+
+- `src/services/compact/apiMicrocompact.ts`: Context compaction: api microcompact (`getAPIContextManagement`, `ContextEditStrategy`)
+- `src/services/compact/autoCompact.ts`: Context compaction: auto compact (`getEffectiveContextWindowSize`, `previewAutoCompaction`)
+- `src/services/compact/compact.ts`: Context compaction: compact (`stripImagesFromMessages`, `stripReinjectedAttachments`)
+- `src/services/compact/compactProgress.ts`: Context compaction: compact progress (`setCompactProgress`, `getCompactProgress`)
+- `src/services/compact/compactWarningHook.ts`: Context compaction: compact warning hook (`useCompactWarningSuppression`)
+- `src/services/compact/compactWarningState.ts`: Context compaction: compact warning state (`suppressCompactWarning`, `clearCompactWarningSuppression`)
+- `src/services/compact/grouping.ts`: Context compaction: grouping (`groupMessagesByApiRound`)
+- `src/services/compact/localCompaction.test.ts`: Test local compaction: an Ollama model on this machine
+- `src/services/compact/microCompact.ts`: Context compaction: micro compact (`consumePendingCacheEdits`, `getPinnedCacheEdits`)
+- `src/services/compact/modAutoCompact.ts`: Context compaction: mod auto compact (`runModAutoCompact`)
+- `src/services/compact/postCompactCleanup.ts`: Context compaction: post compact cleanup (`runPostCompactCleanup`)
+- `src/services/compact/prompt.ts`: Context compaction: prompt (`getPartialCompactPrompt`, `getCompactPrompt`)
+- `src/services/compact/recentContext.test.ts`: Test recent context: selects the longest affordable suffix and leaves older history
+- `src/services/compact/recentContext.ts`: Context compaction: recent context (`RecentContext`, `prepareRecentContext`)
+- `src/services/compact/sessionMemoryCompact.ts`: Context compaction: session memory compact (`setSessionMemoryCompactConfig`, `getSessionMemoryCompactConfig`)
+- `src/services/compact/timeBasedMCConfig.ts`: Context compaction: time based MC config (`TimeBasedMCConfig`, `getTimeBasedMCConfig`)
+- `src/services/diagnosticTracking.ts`: Application service: diagnostic tracking (`DiagnosticTrackingService`, `Diagnostic`)
+- `src/services/extractMemories/extractMemories.ts`: extract memories: extract memories (`createAutoMemCanUseTool`, `initExtractMemories`)
+- `src/services/extractMemories/prompts.ts`: extract memories: prompts (`buildExtractAutoOnlyPrompt`, `buildExtractCombinedPrompt`)
+
+##### src/services/goal
+
+- `src/services/goal/check.test.ts`: Test check: exit 0 passes, any other exit code fails and is reported
+- `src/services/goal/check.ts`: goal: check (`runGoalCheck`, `DEFAULT_CHECK_TIMEOUT_MS`)
+- `src/services/goal/controller.test.ts`: Test controller: no marker: continue with a nudge, one turn spent
+- `src/services/goal/controller.ts`: goal: controller (`readGoalTokenTotal`, `evaluateGoalTurn`)
+- `src/services/goal/instructions.ts`: goal: instructions (`detectGoalSignal`, `buildGoalStartInstruction`)
+- `src/services/goal/judge.ts`: goal: judge (`runGoalJudge`)
+- `src/services/goal/judgePrompt.test.ts`: Test judge prompt: prompt carries the goal verbatim
+- `src/services/goal/judgePrompt.ts`: goal: judge prompt (`buildGoalJudgePrompt`, `parseJudgeVerdict`)
+- `src/services/goal/state.test.ts`: Test state: plain description still parses to self-report mode
+- `src/services/goal/state.ts`: goal: state (`parseTokenCount`, `parseGoalArgs`)
+- `src/services/goal/store.ts`: goal: store (`getGoal`, `setGoal`)
+- `src/services/goal/types.ts`: goal contracts: types (`GoalStatus`, `GoalState`)
+- `src/services/internalLogging.ts`: Application service: internal logging (`logPermissionContextForAnts`, `getContainerId`)
+- `src/services/liveVoice.ts`: Application service: live voice (`startLiveVoice`, `stopLiveVoice`)
+- `src/services/localSpeed/localSpeedStats.test.ts`: Test local speed stats: which requests count
+- `src/services/localSpeed/localSpeedStats.ts`: Local model performance: local speed stats (`isLocalSpeedProvider`, `isTimedQuerySource`)
+- `src/services/lsp/LSPClient.ts`: Language server integration: LSP client (`LSPClient`, `createLSPClient`)
+- `src/services/lsp/LSPDiagnosticRegistry.ts`: Language server integration: LSP diagnostic registry (`suppressLSPDiagnosticsForFile`, `unsuppressLSPDiagnosticsForFile`)
+- `src/services/lsp/LSPServerInstance.ts`: Language server integration: LSP server instance (`LSPServerInstance`, `createLSPServerInstance`)
+- `src/services/lsp/LSPServerManager.ts`: Language server integration: LSP server manager (`LSPServerManager`, `createLSPServerManager`)
+- `src/services/lsp/config.ts`: Language server integration: lsp config (`getAllLspServers`)
+- `src/services/lsp/fileKeys.ts`: Language server integration: file keys (`getFileLookupKeys`, `lspFileNameGlobs`)
+- `src/services/lsp/manager.ts`: Language server integration: manager (`isLspEnabled`, `syncLspServerManagerWithSettings`)
+- `src/services/lsp/passiveFeedback.ts`: Language server integration: passive feedback (`formatDiagnosticsForAttachment`, `registerLSPNotificationHandlers`)
+- `src/services/lsp/prime.ts`: Language server integration: prime (`primeLspServers`)
+- `src/services/lsp/rustAnalyzerSetup.ts`: Language server integration: rust analyzer setup (`isRustAnalyzerCommand`, `checkRustAnalyzerReadiness`)
+- `src/services/lsp/types.ts`: Language server integration contracts: lsp types (`LspServerState`, `LspServerConfig`)
+
+##### src/services/mcp
+
+- `src/services/mcp/InProcessTransport.ts`: MCP integration: in process transport (`createLinkedTransportPair`, `InProcessTransport`)
+- `src/services/mcp/MCPConnectionManager.tsx`: MCP integration: MCP connection manager (`MCPConnectionManager`, `useMcpReconnect`)
+- `src/services/mcp/SdkControlTransport.ts`: MCP integration: sdk control transport (`SdkControlClientTransport`, `SdkControlServerTransport`)
+- `src/services/mcp/auth.ts`: MCP integration: auth (`normalizeOAuthErrorBody`, `AuthenticationCancelledError`)
+- `src/services/mcp/channelAllowlist.ts`: MCP integration: channel allowlist (`getChannelAllowlist`, `isChannelsEnabled`)
+- `src/services/mcp/channelNotification.ts`: MCP integration: channel notification (`wrapChannelMessage`, `getEffectiveChannelAllowlist`)
+- `src/services/mcp/channelPermissions.ts`: MCP integration: channel permissions (`isChannelPermissionRelayEnabled`, `shortRequestId`)
+- `src/services/mcp/claudeai.ts`: MCP integration: claudeai (`markClaudeAiMcpConnected`, `hasClaudeAiMcpEverConnected`)
+- `src/services/mcp/client.ts`: Establish MCP sessions and adapt external capabilities
+- `src/services/mcp/coerceMcpInput.ts`: MCP integration: coerce mcp input (`coerceMcpInput`)
+- `src/services/mcp/config.ts`: MCP integration: config (`getEnterpriseMcpFilePath`, `unwrapCcrProxyUrl`)
+- `src/services/mcp/connectionFailure.test.ts`: Test connection failure: why a server did not connect
+- `src/services/mcp/connectionFailure.ts`: MCP integration: connection failure (`describeConnectionFailure`)
+- `src/services/mcp/contractValidation.ts`: MCP integration: contract validation (`inputContractHash`, `isValidAgainstContract`)
+- `src/services/mcp/decodeStatus.ts`: MCP integration: decode status (`decodeStatusOf`, `describeDecodeFailure`)
+- `src/services/mcp/discovery.ts`: MCP integration: discovery (`IncompleteDiscoveryError`, `listAllPages`)
+- `src/services/mcp/elicitationHandler.ts`: MCP integration: elicitation handler (`registerElicitationHandler`, `runElicitationHooks`)
+- `src/services/mcp/envExpansion.ts`: MCP integration: env expansion (`expandEnvVarsInString`)
+- `src/services/mcp/headersHelper.ts`: MCP integration: headers helper (`getMcpHeadersFromHelper`, `getMcpServerHeaders`)
+- `src/services/mcp/launchBarrier.ts`: MCP integration: launch barrier (`getMcpLaunchBudgetMs`, `isMcpLaunchBarrierArmed`)
+- `src/services/mcp/mcpStringUtils.ts`: MCP integration: mcp string utils (`mcpInfoFromString`, `getMcpPrefix`)
+- `src/services/mcp/modSession.ts`: MCP integration: mod session (`setModMcpSessionOptions`, `getModMcpSessionOptions`)
+- `src/services/mcp/normalization.ts`: MCP integration: normalization (`normalizeNameForMCP`)
+- `src/services/mcp/oauthPort.ts`: MCP integration: oauth port (`buildRedirectUri`, `findAvailablePort`)
+- `src/services/mcp/officialRegistry.ts`: MCP integration: official registry (`prefetchOfficialMcpUrls`, `isOfficialMcpUrl`)
+- `src/services/mcp/outcomes.ts`: MCP integration: outcomes (`succeededOutcome`, `unknownOutcome`)
+- `src/services/mcp/readiness.ts`: MCP integration: readiness (`getMcpReadinessMilestones`, `beginMcpSource`)
+- `src/services/mcp/restartBudget.ts`: MCP integration: restart budget (`createRestartBudget`, `STDIO_RESTART_LIMIT`)
+- `src/services/mcp/stdioLaunch.ts`: MCP integration: stdio launch (`StdioLaunch`, `resolveStdioLaunch`)
+- `src/services/mcp/toolGuard.test.ts`: Test tool guard: one that fits is not touched
+- `src/services/mcp/toolGuard.ts`: MCP integration: tool guard (`wireMcpToolName`, `fullMcpToolName`)
+- `src/services/mcp/types.ts`: MCP integration contracts: types (`describeSchemaIssues`, `describeInvalidMcpServer`)
+- `src/services/mcp/useManageMCPConnections.ts`: MCP integration: use manage MCP connections (`useManageMCPConnections`)
+- `src/services/mcp/utils.ts`: MCP integration: utils (`filterToolsByServer`, `commandBelongsToServer`)
+- `src/services/mcp/vscodeSdkMcp.ts`: MCP integration: vscode sdk mcp (`notifyVscodeFileUpdated`, `setupVscodeSdkMcp`)
+- `src/services/mcp/xaa.ts`: MCP integration: xaa (`XaaTokenExchangeError`, `discoverProtectedResource`)
+- `src/services/mcp/xaaIdpLogin.ts`: MCP integration: xaa idp login (`isXaaEnabled`, `getXaaIdpSettings`)
+- `src/services/mcpServerApproval.tsx`: Application service: mcp server approval (`handleMcpjsonServerApprovals`)
+- `src/services/mistral/ocr.ts`: mistral: ocr (`isMistralOcrAvailable`, `runMistralOcr`)
+- `src/services/mockRateLimits.ts`: Application service: mock rate limits (`setMockHeader`, `addExceededLimit`)
+- `src/services/notifier.ts`: Application service: notifier (`sendNotification`, `deliverNotification`)
+- `src/services/oauth/auth-code-listener.ts`: Sign-in: auth code listener (`AuthCodeListener`)
+- `src/services/oauth/client.ts`: Sign-in: oauth client (`shouldUseClaudeAIAuth`, `parseScopes`)
+- `src/services/oauth/crypto.ts`: Sign-in: crypto (`generateCodeVerifier`, `generateCodeChallenge`)
+- `src/services/oauth/getOauthProfile.ts`: Sign-in: get oauth profile (`getOauthProfileFromApiKey`, `getOauthProfileFromOauthToken`)
+- `src/services/oauth/index.ts`: Sign-in: oauth (`OAuthService`)
+- `src/services/peers/open.ts`: peers: open (`tauCommand`, `peerCommandLine`)
+- `src/services/peers/peers.test.ts`: Test peers: a live card is listed, a dead one is swept
+- `src/services/peers/prompt.ts`: peers: prompt (`peerOrchestratorPromptSection`, `PEER_ORCHESTRATOR_PROMPT`)
+- `src/services/peers/role.test.ts`: Test role: a conversation that never ran in an orchestrator
+- `src/services/peers/role.ts`: peers: role (`lastPeerRole`, `notOrchestratorText`)
+- `src/services/peers/runtime.ts`: peers: runtime (`getPeerRole`, `subscribePeerRole`)
+- `src/services/peers/settings.ts`: peers: settings (`readPeerSettings`, `PeerSettings`)
+- `src/services/peers/store.ts`: peers: store (`peersDir`, `peerInboxDir`)
+- `src/services/plugins/PluginInstallationManager.ts`: Plugin runtime: plugin installation manager (`performBackgroundPluginInstallations`)
+- `src/services/plugins/pluginCliCommands.ts`: Plugin runtime: plugin cli commands (`installPlugin`, `uninstallPlugin`)
+- `src/services/plugins/pluginOperations.ts`: Plugin runtime: plugin operations (`assertInstallableScope`, `isInstallableScope`)
+- `src/services/policyLimits/index.ts`: policy limits: module interface (`initializePolicyLimitsLoadingPromise`, `isPolicyLimitsEligible`)
+- `src/services/policyLimits/types.ts`: policy limits contracts: types (`PolicyLimitsResponseSchema`, `PolicyLimitsResponse`)
+- `src/services/preventSleep.ts`: Application service: prevent sleep (`startPreventSleep`, `stopPreventSleep`)
+- `src/services/pty/pty.ts`: Pseudoterminal: pty (`isPtyAvailable`, `ptyRun`)
+- `src/services/rateLimitMessages.ts`: Application service: rate limit messages (`isRateLimitErrorMessage`, `getRateLimitMessage`)
+- `src/services/rateLimitMocking.ts`: Application service: rate limit mocking (`processRateLimitHeaders`, `shouldProcessRateLimits`)
+
+##### src/services/remote
+
+- `src/services/remote/autostart.ts`: Remote UI: autostart (`requestLocalAtStartup`, `takeLocalAtStartup`)
+- `src/services/remote/bus.ts`: Remote UI: bus (`setBroadcastSink`, `broadcast`)
+- `src/services/remote/cloudflared.ts`: Remote UI: cloudflared (`resolveCloudflared`, `installHint`)
+- `src/services/remote/commands.ts`: Remote UI: commands (`listRemoteCommands`, `RemoteCommand`)
+- `src/services/remote/devices.test.ts`: Test devices: no file means no phones, and nothing is created by reading
+- `src/services/remote/devices.ts`: Remote UI: devices (`devicesFile`, `cleanDeviceName`)
+- `src/services/remote/images.ts`: Remote UI: images (`internImage`, `getImage`)
+- `src/services/remote/interactive.ts`: Remote UI: interactive (`onRemoteReply`, `getPendingAsks`)
+- `src/services/remote/lan.ts`: Remote UI: lan (`listLanCandidates`, `defaultRouteAddress`)
+- `src/services/remote/lifecycle.ts`: Remote UI: lifecycle (`setInboundHandlers`, `setSnapshotProvider`)
+- `src/services/remote/page.test.ts`: Test page: scanning the link connects, labelled for the terminal
+- `src/services/remote/pageCrypto.test.ts`: Test page crypto: known answers: SHA-256 "abc" and RFC 4231 HMAC case 2
+- `src/services/remote/pageCrypto.ts`: Remote UI: page crypto (`PROOF_CONTEXT`, `PAGE_CRYPTO_JS`)
+- `src/services/remote/protocol.ts`: Remote UI: protocol (`CLOSE_STALE_LINK`, `CLOSE_NOT_REMEMBERED`)
+- `src/services/remote/reach.test.ts`: Test reach: Windows with a WSL switch picks the Wi-Fi adapter, whatever it is named
+- `src/services/remote/reach.ts`: Remote UI: reach (`resolveLanReach`, `LanReach`)
+- `src/services/remote/router.ts`: Remote UI: router (`setInterruptHandler`, `routeInboundPrompt`)
+- `src/services/remote/server.test.ts`: Test server: the QR link signs in, and the page learns an image token, not the session token
+- `src/services/remote/server.ts`: Serve the remote UI, session images and paired WebSocket connections
+- `src/services/remote/state.ts`: Remote UI: state (`getRemoteState`, `setRemoteState`)
+- `src/services/remote/transcript.ts`: Remote UI: transcript (`toolDetail`, `projectMessage`)
+- `src/services/remote/tunnel.ts`: Remote UI: tunnel (`TunnelUnavailableError`, `TunnelStartError`)
+- `src/services/remote/webui.ts`: Remote UI: webui (`REMOTE_HTML`)
+- `src/services/remoteManagedSettings/index.ts`: remote managed settings: module interface (`initializeRemoteManagedSettingsLoadingPromise`, `computeChecksumFromSettings`)
+- `src/services/remoteManagedSettings/securityCheck.tsx`: remote managed settings: security check (`checkManagedSettingsSecurity`, `handleSecurityCheckResult`)
+- `src/services/remoteManagedSettings/syncCache.ts`: remote managed settings: sync cache (`resetSyncCache`, `isRemoteManagedSettingsEligible`)
+- `src/services/remoteManagedSettings/syncCacheState.ts`: remote managed settings: sync cache state (`setSessionCache`, `resetSyncCache`)
+- `src/services/remoteManagedSettings/types.ts`: remote managed settings contracts: types (`RemoteManagedSettingsResponseSchema`, `RemoteManagedSettingsResponse`)
+- `src/services/settingsSync/index.ts`: settings sync: module interface (`uploadUserSettingsInBackground`, `downloadUserSettings`)
+- `src/services/settingsSync/types.ts`: settings sync contracts: types (`UserSyncContentSchema`, `UserSyncDataSchema`)
+- `src/services/snapshot/snapshot.ts`: Save, list, compare and restore shadow Git snapshots
+- `src/services/teamMemorySync/index.ts`: team memory sync: module interface (`createSyncState`, `hashContent`)
+- `src/services/teamMemorySync/secretScanner.ts`: team memory sync: secret scanner (`scanForSecrets`, `getSecretLabel`)
+- `src/services/teamMemorySync/teamMemSecretGuard.ts`: team memory sync: team mem secret guard (`checkTeamMemSecrets`)
+- `src/services/teamMemorySync/types.ts`: team memory sync contracts: types (`TeamMemoryContentSchema`, `TeamMemoryDataSchema`)
+- `src/services/teamMemorySync/watcher.ts`: team memory sync: watcher (`isPermanentFailure`, `startTeamMemoryWatcher`)
+- `src/services/tips/tipHistory.ts`: tips: tip history (`recordTipShown`, `getSessionsSinceLastShown`)
+- `src/services/tips/tipRegistry.ts`: tips: tip registry (`getRelevantTips`)
+- `src/services/tips/tipScheduler.ts`: tips: tip scheduler (`selectTipWithLongestTimeSinceShown`, `getTipToShowOnSpinner`)
+- `src/services/tokenEstimation.test.ts`: Test token estimation: an image tool_result is billed as media, not as its base64 length
+- `src/services/tokenEstimation.ts`: Application service: token estimation (`countTokensWithAPI`, `countMessagesTokensWithAPI`)
+- `src/services/toolUseSummary/toolUseSummaryGenerator.ts`: tool use summary: tool use summary generator (`generateToolUseSummary`, `GenerateToolUseSummaryParams`)
+- `src/services/tools/StreamingToolExecutor.ts`: Schedule tool work while receiving model output
+- `src/services/tools/evalOpportunityGuard.test.ts`: Test eval opportunity guard: fires on the exact observed command
+- `src/services/tools/evalOpportunityGuard.ts`: Tool execution: eval opportunity guard (`isAggregatingPipeline`, `noteToolCallForEvalGuard`)
+- `src/services/tools/postToolBatch.ts`: Tool execution: post tool batch (`collectPostToolBatchCalls`, `runPostToolBatchHooks`)
+- `src/services/tools/redundantScanGuard.test.ts`: Test redundant scan guard: fires on the exact observed pattern: Glob then a self-scanning cell
+- `src/services/tools/redundantScanGuard.ts`: Tool execution: redundant scan guard (`noteToolCallForScanGuard`, `resetScanGuard`)
+- `src/services/tools/repeatToolGuard.ts`: Tool execution: repeat tool guard (`noteToolCall`, `consecutiveCallCount`)
+- `src/services/tools/toolExecution.ts`: Resolve, validate and execute tool calls with hooks and policy
+- `src/services/tools/toolHooks.ts`: Tool execution: tool hooks (`runPostToolUseHooks`, `runPostToolUseFailureHooks`)
+- `src/services/tools/toolOrchestration.ts`: Group tool calls and manage serial or parallel execution
+- `src/services/vcr.ts`: Application service: vcr (`withVCR`, `withStreamingVCR`)
+- `src/services/vision/describeImage.ts`: Image understanding: describe image (`describeImage`, `authenticatedDescriberProviders`)
+- `src/services/vision/visionModels.test.ts`: Test vision models: maps the three request shapes
+- `src/services/vision/visionModels.ts`: Image understanding: vision models (`visionFamilyFor`, `describerCapableProviders`)
+- `src/services/whatsapp/access.ts`: WhatsApp integration: access (`defaultAccess`, `loadAccess`)
+- `src/services/whatsapp/client.ts`: WhatsApp integration: client (`getClient`, `installCryptoErrorHandler`)
+- `src/services/whatsapp/lifecycle.ts`: WhatsApp integration: lifecycle (`turnOff`, `getStatus`)
+- `src/services/whatsapp/paths.ts`: WhatsApp integration: paths (`getWhatsAppDir`, `getAuthDir`)
+- `src/services/whatsapp/permissions.ts`: WhatsApp integration: permissions (`onWhatsAppPermissionResponse`, `tryConsumeWhatsAppPermissionReply`)
+- `src/services/whatsapp/persistedState.ts`: WhatsApp integration: persisted state (`readPersistedState`, `writePersistedState`)
+- `src/services/whatsapp/router.ts`: WhatsApp integration: router (`getActiveChatJid`, `clearActiveChat`)
+- `src/services/whatsapp/turnState.ts`: WhatsApp integration: turn state (`beginWhatsAppDrivenTurn`, `isWhatsAppDrivenTurn`)
+
+#### src/skills
+
+- `src/skills/bundled/batch.ts`: Built-in skills: batch (`registerBatchSkill`)
+- `src/skills/bundled/claudeApi.ts`: Built-in skills: claude api (`registerClaudeApiSkill`)
+- `src/skills/bundled/claudeApiContent.ts`: Built-in skills: claude api content (`SKILL_MODEL_VARS`, `SKILL_PROMPT`)
+- `src/skills/bundled/claudeInChrome.ts`: Built-in skills: claude in chrome (`registerClaudeInChromeSkill`)
+- `src/skills/bundled/debug.ts`: Built-in skills: debug (`registerDebugSkill`)
+- `src/skills/bundled/index.ts`: Built-in skills: bundled (`initBundledSkills`)
+- `src/skills/bundled/keybindings.ts`: Built-in skills: keybindings (`registerKeybindingsSkill`)
+- `src/skills/bundled/loop.ts`: Built-in skills: loop (`registerLoopSkill`)
+- `src/skills/bundled/loremIpsum.ts`: Built-in skills: lorem ipsum (`registerLoremIpsumSkill`)
+- `src/skills/bundled/remember.ts`: Built-in skills: remember (`registerRememberSkill`)
+- `src/skills/bundled/scheduleRemoteAgents.ts`: Built-in skills: schedule remote agents (`registerScheduleRemoteAgentsSkill`)
+- `src/skills/bundled/simplify.ts`: Built-in skills: simplify (`registerSimplifySkill`)
+- `src/skills/bundled/skillify.ts`: Built-in skills: skillify (`registerSkillifySkill`)
+- `src/skills/bundled/stuck.ts`: Built-in skills: stuck (`registerStuckSkill`)
+- `src/skills/bundled/updateConfig.ts`: Built-in skills: update config (`registerUpdateConfigSkill`)
+- `src/skills/bundled/verify.ts`: Built-in skills: verify (`registerVerifySkill`)
+- `src/skills/bundled/verifyContent.ts`: Built-in skills: verify content (`SKILL_MD`, `SKILL_FILES`)
+- `src/skills/bundledSkills.ts`: Built-in skills: bundled skills (`registerBundledSkill`, `getBundledSkills`)
+- `src/skills/loadSkillsDir.ts`: Built-in skills: load skills dir (`getSkillsPath`, `estimateSkillFrontmatterTokens`)
+- `src/skills/mcpSkillBuilders.ts`: Built-in skills: mcp skill builders (`MCPSkillBuilders`, `registerMCPSkillBuilders`)
+- `src/skills/skillMetadata.ts`: Built-in skills: skill metadata (`SkillMetadata`, `createSkillMetadata`)
+
+#### src/state
+
+- `src/state/AppState.tsx`: Application state: app state (`AppStateProvider`, `useAppState`)
+- `src/state/AppStateStore.ts`: Application state: app state store (`AppStateStore`, `getDefaultAppState`)
+- `src/state/agentNameRegistry.ts`: Application state: agent name registry (`getAgentNamesForNewSession`)
+- `src/state/agentViewHelpers.ts`: Application state: agent view helpers (`enterAgentView`, `exitAgentView`)
+- `src/state/onChangeAppState.ts`: Application state: on change app state (`onChangeAppState`, `externalMetadataToAppState`)
+- `src/state/selectors.ts`: Application state: selectors (`getViewedTeammateTask`, `getActiveAgentForInput`)
+- `src/state/store.ts`: Application state: store (`createStore`, `Store`)
+
+#### src/tasks
+
+- `src/tasks/DreamTask/DreamTask.ts`: Task lifecycle: dream task (`isDreamTask`, `registerDreamTask`)
+- `src/tasks/InProcessTeammateTask/InProcessTeammateTask.tsx`: Task lifecycle: in process teammate task (`InProcessTeammateTask`, `requestTeammateShutdown`)
+- `src/tasks/InProcessTeammateTask/types.ts`: Task lifecycle contracts: in process teammate task types (`isInProcessTeammateTask`, `appendCappedMessage`)
+- `src/tasks/LocalAgentTask/LocalAgentTask.tsx`: Task lifecycle: local agent task (`createProgressTracker`, `getTokenCountFromTracker`)
+- `src/tasks/LocalMainSessionTask.ts`: Task lifecycle: local main session task (`registerMainSessionTask`, `completeMainSessionTask`)
+- `src/tasks/LocalShellTask/LocalShellTask.tsx`: Task lifecycle: local shell task (`looksLikePrompt`, `LocalShellTask`)
+- `src/tasks/LocalShellTask/guards.ts`: Task lifecycle: guards (`isLocalShellTask`, `BashTaskKind`)
+- `src/tasks/LocalShellTask/killShellTasks.ts`: Task lifecycle: kill shell tasks (`killTask`, `killShellTasksForAgent`)
+- `src/tasks/RemoteAgentTask/RemoteAgentTask.tsx`: Task lifecycle: remote agent task (`registerCompletionChecker`, `checkRemoteAgentEligibility`)
+- `src/tasks/pillLabel.ts`: Task lifecycle: pill label (`getPillLabel`, `pillNeedsCta`)
+- `src/tasks/stopTask.ts`: Task lifecycle: stop task (`stopTask`, `StopTaskError`)
+- `src/tasks/types.test.ts`: Test types: includes a running foreground sub-agent session
+- `src/tasks/types.ts`: Task lifecycle contracts: types (`isBackgroundTask`, `isTaskDialogItem`)
+
+#### src/tools
+
+
+##### src/tools/AgentTool
+
+- `src/tools/AgentTool/AgentTool.tsx`: Validate and launch foreground or background agents
+- `src/tools/AgentTool/UI.tsx`: Render Agent calls and results
+- `src/tools/AgentTool/agentColorManager.ts`: Agent tool: agent color manager (`getAgentColor`, `setAgentColor`)
+- `src/tools/AgentTool/agentDisplay.ts`: Agent tool: agent display (`resolveAgentOverrides`, `resolveAgentModelDisplay`)
+- `src/tools/AgentTool/agentFrontmatterFields.ts`: Agent tool: agent frontmatter fields (`parseAgentAutoCompactWindow`, `parseAgentCacheTtl`)
+- `src/tools/AgentTool/agentMemory.ts`: Agent tool: agent memory (`getAgentMemoryDir`, `isAgentMemoryPath`)
+- `src/tools/AgentTool/agentMemorySnapshot.ts`: Agent tool: agent memory snapshot (`getSnapshotDirForAgent`, `checkAgentMemorySnapshot`)
+- `src/tools/AgentTool/agentModelManager.test.ts`: Test agent model manager: a pinned agent round-trips both model and lane
+- `src/tools/AgentTool/agentModelManager.ts`: Agent tool: agent model manager (`setAgentResolvedModel`, `getAgentResolvedModel`)
+- `src/tools/AgentTool/agentProviderConfig.test.ts`: Test agent provider config: display name in frontmatter binds the right provider
+- `src/tools/AgentTool/agentToolUtils.ts`: Agent tool: agent tool utils (`filterToolsForAgent`, `resolveAgentTools`)
+- `src/tools/AgentTool/built-in/claudeCodeGuideAgent.ts`: Agent tool: claude code guide agent (`CLAUDE_CODE_GUIDE_AGENT`, `CLAUDE_CODE_GUIDE_AGENT_TYPE`)
+- `src/tools/AgentTool/built-in/exploreAgent.ts`: Agent tool: explore agent (`EXPLORE_AGENT`, `EXPLORE_AGENT_MIN_QUERIES`)
+- `src/tools/AgentTool/built-in/generalPurposeAgent.ts`: Agent tool: general purpose agent (`GENERAL_PURPOSE_AGENT`)
+- `src/tools/AgentTool/built-in/planAgent.ts`: Agent tool: plan agent (`PLAN_AGENT`)
+- `src/tools/AgentTool/built-in/statuslineSetup.ts`: Agent tool: statusline setup (`STATUSLINE_SETUP_AGENT`)
+- `src/tools/AgentTool/built-in/verificationAgent.ts`: Agent tool: verification agent (`VERIFICATION_AGENT`)
+- `src/tools/AgentTool/builtInAgents.ts`: Agent tool: built in agents (`areExplorePlanAgentsEnabled`, `getOneShotAgentTypes`)
+- `src/tools/AgentTool/constants.ts`: Agent tool: constants (`AGENT_TOOL_NAME`, `LEGACY_AGENT_TOOL_NAME`)
+- `src/tools/AgentTool/forkSubagent.ts`: Agent tool: fork subagent (`isForkSubagentEnabled`, `isInForkChild`)
+- `src/tools/AgentTool/loadAgentsDir.ts`: Agent tool: load agents dir (`isBuiltInAgent`, `getAgentModelScope`)
+- `src/tools/AgentTool/prompt.ts`: Describe Agent usage to the model
+- `src/tools/AgentTool/resumeAgent.ts`: Agent tool: resume agent (`resumeAgentBackground`, `ResumeAgentResult`)
+- `src/tools/AgentTool/resumeParity.test.ts`: Test resume parity: returns the remembered conversation in order
+- `src/tools/AgentTool/resumeParity.ts`: Agent tool: resume parity (`rememberAgentConversation`, `getAgentConversation`)
+- `src/tools/AgentTool/runAgent.ts`: Run a delegated agent turn with its own context
+- `src/tools/AgentTool/subagentSurface.test.ts`: Test subagent surface: the continuation tool is no longer gated on the swarms flag
+- `src/tools/ArtifactCanvasTool/ArtifactCanvasTool.ts`: Implement the ArtifactCanvas tool
+- `src/tools/ArtifactCanvasTool/constants.ts`: ArtifactCanvas tool: constants (`ARTIFACT_CANVAS_TOOL_NAME`)
+- `src/tools/AskUserQuestionTool/AskUserQuestionTool.tsx`: Implement the AskUserQuestion tool
+- `src/tools/AskUserQuestionTool/prompt.ts`: Describe AskUserQuestion usage to the model
+
+##### src/tools/BashTool
+
+- `src/tools/BashTool/BashTool.tsx`: Execute shell commands and report progress and results
+- `src/tools/BashTool/BashToolResultMessage.tsx`: Bash tool: bash tool result message (`BashToolResultMessage`)
+- `src/tools/BashTool/UI.tsx`: Render Bash calls and results
+- `src/tools/BashTool/backgroundDetachValidation.test.ts`: Test background detach validation: flags a server started with a trailing &amp;
+- `src/tools/BashTool/backgroundDetachValidation.ts`: Bash tool: background detach validation (`detectDetachedBackgroundPattern`, `repairDetachedBackgroundCommand`)
+- `src/tools/BashTool/bashBestPractices.ts`: Bash tool: bash best practices (`getBashPlatformBestPractices`, `getBashCommandBestPractices`)
+- `src/tools/BashTool/bashCommandHelpers.ts`: Bash tool: bash command helpers (`checkCommandOperatorPermissions`, `CommandIdentityCheckers`)
+- `src/tools/BashTool/bashCommandParts.test.ts`: Test bash command parts: quotes bash arguments and preserves structured flag order
+- `src/tools/BashTool/bashCommandParts.ts`: Bash tool: bash command parts (`BashCommandParts`, `compileBashCommandParts`)
+- `src/tools/BashTool/bashCommandPlanner.test.ts`: Test bash command planner: detects container subcommand syntax
+- `src/tools/BashTool/bashCommandPlanner.ts`: Bash tool: bash command planner (`analyzeBashCommandPlanning`, `shouldAutoPlanBashCommand`)
+- `src/tools/BashTool/bashFailureGuidance.test.ts`: Test bash failure guidance: treats command-only output as no diagnostic output
+- `src/tools/BashTool/bashFailureGuidance.ts`: Bash tool: bash failure guidance (`buildBashFailureGuidance`, `appendBashFailureGuidance`)
+- `src/tools/BashTool/bashPermissions.ts`: Bash tool: bash permissions (`getSimpleCommandPrefix`, `getFirstWordPrefix`)
+- `src/tools/BashTool/bashPreflightValidation.test.ts`: Test bash preflight validation: does not expose a preflight block for a missing leading cd
+- `src/tools/BashTool/bashPreflightValidation.ts`: Bash tool: bash preflight validation (`extractScriptFileTarget`, `extractComposeInvocation`)
+- `src/tools/BashTool/bashRetryGuard.test.ts`: Test bash retry guard: extractExecutableSet returns single base for simple command
+- `src/tools/BashTool/bashRetryGuard.ts`: Bash tool: bash retry guard (`extractExecutableSet`, `recordBashFailure`)
+- `src/tools/BashTool/bashSecurity.ts`: Bash tool: bash security (`stripSafeHeredocSubstitutions`, `hasSafeHeredocSubstitution`)
+- `src/tools/BashTool/bashSyntaxValidation.test.ts`: Test bash syntax validation: formats parser failures as non-execution guidance
+- `src/tools/BashTool/bashSyntaxValidation.ts`: Bash tool: bash syntax validation (`getBashSyntaxCorrectionHints`, `formatBashSyntaxValidationError`)
+- `src/tools/BashTool/bashWorkdir.test.ts`: Test bash workdir: extracts simple leading cd command
+- `src/tools/BashTool/bashWorkdir.ts`: Bash tool: bash workdir (`normalizeForHostFs`, `resolveBashPathFrom`)
+- `src/tools/BashTool/commandHelp.test.ts`: Test command help: extracts base command from simple invocation
+- `src/tools/BashTool/commandHelp.ts`: Bash tool: command help (`isUsageFailure`, `extractCommandKey`)
+- `src/tools/BashTool/commandSemantics.test.ts`: Test command semantics: treats cmp exit 1 as file difference, not execution failure
+- `src/tools/BashTool/commandSemantics.ts`: Bash tool: command semantics (`interpretCommandResult`, `CommandSemantic`)
+- `src/tools/BashTool/commentLabel.ts`: Bash tool: comment label (`extractBashCommentLabel`)
+- `src/tools/BashTool/destructiveCommandWarning.ts`: Bash tool: destructive command warning (`getDestructiveCommandWarning`)
+- `src/tools/BashTool/modeValidation.ts`: Bash tool: mode validation (`checkPermissionMode`, `getAutoAllowedCommands`)
+- `src/tools/BashTool/nativeShellParser.test.ts`: Test native shell parser: analyzes bash command structure
+- `src/tools/BashTool/nativeShellParser.ts`: Invoke the optional Go parser for Bash command analysis
+- `src/tools/BashTool/pathValidation.ts`: Bash tool: path validation (`createPathChecker`, `checkPathConstraints`)
+- `src/tools/BashTool/prompt.test.ts`: Test prompt: covers the compact correctness contract
+- `src/tools/BashTool/prompt.ts`: Describe Bash usage to the model
+- `src/tools/BashTool/readOnlyValidation.ts`: Bash tool: read only validation (`isCommandSafeViaFlagParsing`, `checkReadOnlyConstraints`)
+- `src/tools/BashTool/sedEditParser.ts`: Bash tool: sed edit parser (`isSedInPlaceEdit`, `parseSedEditCommand`)
+- `src/tools/BashTool/sedValidation.ts`: Bash tool: sed validation (`isLinePrintingCommand`, `isPrintCommand`)
+- `src/tools/BashTool/shouldUseSandbox.ts`: Bash tool: should use sandbox (`shouldUseSandbox`)
+- `src/tools/BashTool/toolName.ts`: Bash tool: tool name (`BASH_TOOL_NAME`)
+- `src/tools/BashTool/utils.ts`: Bash tool: utils (`stripEmptyLines`, `isImageOutput`)
+- `src/tools/BriefTool/BriefTool.ts`: Implement the Brief tool
+- `src/tools/BriefTool/UI.tsx`: Render Brief calls and results
+- `src/tools/BriefTool/attachments.ts`: Brief tool: attachments (`validateAttachmentPaths`, `resolveAttachments`)
+- `src/tools/BriefTool/prompt.ts`: Describe Brief usage to the model
+- `src/tools/BriefTool/upload.ts`: Brief tool: upload (`uploadBriefAttachment`, `BriefUploadContext`)
+- `src/tools/BrowserTool/BrowserTool.around.live.test.ts`: Test browser tool around live: the first answer holds the list that comes with data, and what never comes is not waited for
+- `src/tools/BrowserTool/BrowserTool.live.test.ts`: Test browser tool live: letters are real key presses, several in one call, and a held key repeats
+- `src/tools/BrowserTool/BrowserTool.looks.live.test.ts`: Test browser tool looks live: nothing more is told while nothing has moved
+- `src/tools/BrowserTool/BrowserTool.rows.live.test.ts`: Test browser tool rows live: the first control of a session has the number 0, and that is a number like any other
+- `src/tools/BrowserTool/BrowserTool.tasks.live.test.ts`: Test browser tool tasks live: a drawing is one call: its corners and curves arrive, and its strokes stay apart
+- `src/tools/BrowserTool/BrowserTool.test.ts`: Test browser tool: successful actions append their recording before leaving the action queue
+- `src/tools/BrowserTool/BrowserTool.tsx`: Implement the Browser tool
+- `src/tools/BrowserTool/constants.ts`: Browser tool: constants (`BROWSER_TOOL_NAME`)
+- `src/tools/BrowserTool/liveBrowser.ts`: Browser tool: live browser (`serving`, `browser`)
+- `src/tools/ChangeRiskTool/ChangeRiskTool.ts`: Implement the ChangeRisk tool
+- `src/tools/ChangeRiskTool/constants.ts`: ChangeRisk tool: constants (`CHANGE_RISK_TOOL_NAME`)
+- `src/tools/CodebaseRetrievalTool/CodebaseRetrievalTool.ts`: Implement the CodebaseRetrieval tool
+- `src/tools/CodebaseRetrievalTool/constants.ts`: CodebaseRetrieval tool: constants (`CODEBASE_RETRIEVAL_TOOL_NAME`)
+- `src/tools/ConfigTool/ConfigTool.ts`: Implement the Config tool
+- `src/tools/ConfigTool/UI.tsx`: Render Config calls and results
+- `src/tools/ConfigTool/constants.ts`: Config tool: constants (`CONFIG_TOOL_NAME`)
+- `src/tools/ConfigTool/prompt.ts`: Describe Config usage to the model
+- `src/tools/ConfigTool/supportedSettings.ts`: Config tool: supported settings (`SUPPORTED_SETTINGS`, `isSupported`)
+- `src/tools/EnterPlanModeTool/EnterPlanModeTool.ts`: Implement the EnterPlanMode tool
+- `src/tools/EnterPlanModeTool/UI.tsx`: Render EnterPlanMode calls and results
+- `src/tools/EnterPlanModeTool/constants.ts`: EnterPlanMode tool: constants (`ENTER_PLAN_MODE_TOOL_NAME`)
+- `src/tools/EnterPlanModeTool/prompt.test.ts`: Test prompt behavior
+- `src/tools/EnterPlanModeTool/prompt.ts`: Describe EnterPlanMode usage to the model
+- `src/tools/EnterWorktreeTool/EnterWorktreeTool.ts`: Implement the EnterWorktree tool
+- `src/tools/EnterWorktreeTool/UI.tsx`: Render EnterWorktree calls and results
+- `src/tools/EnterWorktreeTool/constants.ts`: EnterWorktree tool: constants (`ENTER_WORKTREE_TOOL_NAME`)
+- `src/tools/EnterWorktreeTool/prompt.ts`: Describe EnterWorktree usage to the model
+
+##### src/tools/EvalTool
+
+- `src/tools/EvalTool/EvalTool.ts`: Implement the Eval tool
+- `src/tools/EvalTool/UI.tsx`: Render Eval calls and results
+- `src/tools/EvalTool/bridge.test.ts`: Test bridge behavior
+- `src/tools/EvalTool/constants.ts`: Eval tool: constants (`EVAL_TOOL_NAME`, `EVAL_DISABLE_ENV`)
+- `src/tools/EvalTool/evalTool.test.ts`: Test eval tool: the description is byte-identical on every read
+- `src/tools/EvalTool/figure.test.ts`: Test figure behavior
+- `src/tools/EvalTool/format.ts`: Eval tool: format (`splitFailure`, `resolveTimeoutMs`)
+- `src/tools/EvalTool/kernel.ts`: Eval tool: kernel (`PythonKernel`, `KernelDisplay`)
+- `src/tools/EvalTool/kernelSource.ts`: Embed Python source for the persistent evaluation kernel
+- `src/tools/EvalTool/lanes.test.ts`: Test lanes: every lane keeps Eval in its provider tool list
+- `src/tools/EvalTool/prompt.ts`: Describe Eval usage to the model
+- `src/tools/EvalTool/pythonRuntime.ts`: Eval tool: python runtime (`resolvePythonInterpreter`, `isEvalToolEnabled`)
+- `src/tools/EvalTool/registry.test.ts`: Test registry: OpenAI identity is per session and agent; legacy identity remains per directory
+- `src/tools/EvalTool/registry.ts`: Eval tool: registry (`kernelKey`, `acquireKernel`)
+- `src/tools/EvalTool/shellPath.test.ts`: Test shell path: appends only what the PATH lacks, keeping the key spelling
+- `src/tools/EvalTool/shellPath.ts`: Eval tool: shell path (`bashToolPathEntries`, `splitPathList`)
+- `src/tools/EvalTool/toolBridge.ts`: Serve authenticated kernel requests for tools and file tracking
+- `src/tools/EvalTool/writeSummary.test.ts`: Test write summary: an insertion names its lines and where the lines below moved
+- `src/tools/EvalTool/writeSummary.ts`: Eval tool: write summary (`readTextForSummary`, `describeTextChange`)
+- `src/tools/ExitPlanModeTool/ExitPlanModeV2Tool.ts`: ExitPlanMode tool: exit plan mode V2 tool (`ExitPlanModeV2Tool`, `AllowedPrompt`)
+- `src/tools/ExitPlanModeTool/UI.tsx`: Render ExitPlanMode calls and results
+- `src/tools/ExitPlanModeTool/constants.ts`: ExitPlanMode tool: constants (`EXIT_PLAN_MODE_TOOL_NAME`, `EXIT_PLAN_MODE_V2_TOOL_NAME`)
+- `src/tools/ExitPlanModeTool/prompt.ts`: Describe ExitPlanMode usage to the model
+- `src/tools/ExitWorktreeTool/ExitWorktreeTool.ts`: Implement the ExitWorktree tool
+- `src/tools/ExitWorktreeTool/UI.tsx`: Render ExitWorktree calls and results
+- `src/tools/ExitWorktreeTool/constants.ts`: ExitWorktree tool: constants (`EXIT_WORKTREE_TOOL_NAME`)
+- `src/tools/ExitWorktreeTool/prompt.ts`: Describe ExitWorktree usage to the model
+- `src/tools/FileDiffTool/FileDiffTool.ts`: Implement the FileDiff tool
+- `src/tools/FileDiffTool/UI.tsx`: Render FileDiff calls and results
+- `src/tools/FileEditTool/FileEditTool.ts`: Implement the FileEdit tool
+- `src/tools/FileEditTool/UI.tsx`: Render FileEdit calls and results
+- `src/tools/FileEditTool/constants.ts`: FileEdit tool: constants (`FILE_EDIT_TOOL_NAME`, `CLAUDE_FOLDER_PERMISSION_PATTERN`)
+- `src/tools/FileEditTool/matchResolver.test.ts`: Test match resolver: recovers trailing-whitespace drift and returns the real file text
+- `src/tools/FileEditTool/matchResolver.ts`: FileEdit tool: match resolver (`isEditLikelyAlreadyApplied`, `shouldTreatEditAsAlreadyApplied`)
+- `src/tools/FileEditTool/prompt.ts`: Describe FileEdit usage to the model
+- `src/tools/FileEditTool/readFirstGuard.test.ts`: Test read first guard: counts the first blind edit as attempt 1
+- `src/tools/FileEditTool/readFirstGuard.ts`: FileEdit tool: read first guard (`recordUnreadEditRefusal`, `noteFileRead`)
+- `src/tools/FileEditTool/types.ts`: FileEdit tool contracts: types (`FileEditInput`, `EditInput`)
+- `src/tools/FileEditTool/utils.ts`: FileEdit tool: utils (`normalizeQuotes`, `stripTrailingWhitespace`)
+- `src/tools/FileReadTool/FileReadTool.ts`: Implement the FileRead tool
+- `src/tools/FileReadTool/UI.tsx`: Render FileRead calls and results
+- `src/tools/FileReadTool/constants.ts`: FileRead tool: constants (`FILE_READ_TOOL_NAME`)
+- `src/tools/FileReadTool/imageProcessor.ts`: FileRead tool: image processor (`getImageProcessorFailureHint`, `getImageProcessor`)
+- `src/tools/FileReadTool/inlineSourceMaps.test.ts`: Test inline source maps: inline source map views
+- `src/tools/FileReadTool/inlineSourceMaps.ts`: FileRead tool: inline source maps (`supportsInlineSourceMaps`, `inlineSourceMapView`)
+- `src/tools/FileReadTool/limits.ts`: FileRead tool: limits (`DEFAULT_MAX_OUTPUT_TOKENS`, `CHEAP_MODE_MAX_OUTPUT_TOKENS`)
+- `src/tools/FileReadTool/prompt.ts`: Describe FileRead usage to the model
+- `src/tools/FileReadTool/rangeDedup.ts`: FileRead tool: range dedup (`withSeenRange`, `findUnchangedSeenRange`)
+- `src/tools/FileReadTool/skeleton.test.ts`: Test skeleton: supported extensions are reported
+- `src/tools/FileReadTool/skeleton.ts`: FileRead tool: skeleton (`isSkeletonSupportedExt`, `isAutoSkeletonEnabled`)
+- `src/tools/FileWriteTool/FileWriteTool.ts`: Implement the FileWrite tool
+- `src/tools/FileWriteTool/UI.tsx`: Render FileWrite calls and results
+- `src/tools/FileWriteTool/constants.ts`: FileWrite tool: constants (`FILE_WRITE_TOOL_NAME`)
+- `src/tools/FileWriteTool/prompt.ts`: Describe FileWrite usage to the model
+- `src/tools/FileWriteTool/writeNoOp.test.ts`: Test write no op behavior
+- `src/tools/FileWriteTool/writeNoOp.ts`: FileWrite tool: write no op (`isFileWriteNoOp`, `getFileWriteNoOpMessage`)
+- `src/tools/GitHistorySearchTool/GitHistorySearchTool.ts`: Implement the GitHistorySearch tool
+- `src/tools/GitHistorySearchTool/constants.ts`: GitHistorySearch tool: constants (`GIT_HISTORY_SEARCH_TOOL_NAME`)
+- `src/tools/GlobTool/GlobTool.ts`: Implement the Glob tool
+- `src/tools/GlobTool/UI.tsx`: Render Glob calls and results
+- `src/tools/GlobTool/prompt.ts`: Describe Glob usage to the model
+- `src/tools/GrepTool/GrepTool.test.ts`: Test grep tool: GrepTool with real ripgrep
+- `src/tools/GrepTool/GrepTool.ts`: Implement the Grep tool
+- `src/tools/GrepTool/UI.tsx`: Render Grep calls and results
+- `src/tools/GrepTool/grepIgnore.test.ts`: Test grep ignore: Grep ignore policy
+- `src/tools/GrepTool/grepIgnore.ts`: Grep tool: grep ignore (`getGrepIgnoreArgs`)
+- `src/tools/GrepTool/groupFlood.test.ts`: Test group flood: plain posix line parses
+- `src/tools/GrepTool/groupFlood.ts`: Grep tool: group flood (`parseGrepContentLine`, `buildGroupedGrepSummary`)
+- `src/tools/GrepTool/prompt.ts`: Describe Grep usage to the model
+- `src/tools/ListMcpResourcesTool/ListMcpResourcesTool.ts`: Implement the ListMcpResources tool
+- `src/tools/ListMcpResourcesTool/UI.tsx`: Render ListMcpResources calls and results
+- `src/tools/ListMcpResourcesTool/prompt.ts`: Describe ListMcpResources usage to the model
+- `src/tools/ListPeersTool/ListPeersTool.ts`: Implement the ListPeers tool
+- `src/tools/ListPeersTool/prompt.ts`: Describe ListPeers usage to the model
+- `src/tools/MCPTool/MCPTool.ts`: Implement the MCP tool
+- `src/tools/MCPTool/UI.tsx`: Render MCP calls and results
+- `src/tools/MCPTool/classifyForCollapse.ts`: MCP tool: classify for collapse (`classifyMcpToolForCollapse`)
+- `src/tools/MCPTool/prompt.ts`: Describe MCP usage to the model
+- `src/tools/McpAuthTool/McpAuthTool.ts`: Implement the McpAuth tool
+- `src/tools/NativeTools/NativeTools.ts`: Implement the NativeTools tool
+- `src/tools/NativeTools/constants.ts`: NativeTools tool: constants (`NATIVE_GIT_SUMMARY_TOOL_NAME`, `NATIVE_SYSINFO_TOOL_NAME`)
+- `src/tools/NotebookEditTool/NotebookEditTool.test.ts`: Test notebook edit tool: recognizes string and array sources already applied
+- `src/tools/NotebookEditTool/NotebookEditTool.ts`: Implement the NotebookEdit tool
+- `src/tools/NotebookEditTool/UI.tsx`: Render NotebookEdit calls and results
+- `src/tools/NotebookEditTool/constants.ts`: NotebookEdit tool: constants (`NOTEBOOK_EDIT_TOOL_NAME`)
+- `src/tools/NotebookEditTool/notebookNoOp.ts`: NotebookEdit tool: notebook no op (`isNotebookReplaceNoOp`, `getNotebookNoOpMessage`)
+- `src/tools/NotebookEditTool/prompt.ts`: Describe NotebookEdit usage to the model
+- `src/tools/OpenPeerTool/OpenPeerTool.ts`: Implement the OpenPeer tool
+- `src/tools/OpenPeerTool/prompt.ts`: Describe OpenPeer usage to the model
+- `src/tools/PackageManagerTool/PackageManagerTool.ts`: Implement the PackageManager tool
+- `src/tools/PackageManagerTool/constants.ts`: PackageManager tool: constants (`PACKAGE_MANAGER_TOOL_NAME`)
+
+##### src/tools/PowerShellTool
+
+- `src/tools/PowerShellTool/PowerShellTool.tsx`: Implement the PowerShell tool
+- `src/tools/PowerShellTool/UI.tsx`: Render PowerShell calls and results
+- `src/tools/PowerShellTool/clmTypes.ts`: PowerShell tool: clm types (`normalizeTypeName`, `isClmAllowedType`)
+- `src/tools/PowerShellTool/commandSemantics.ts`: PowerShell tool: command semantics (`interpretCommandResult`, `CommandSemantic`)
+- `src/tools/PowerShellTool/commonParameters.ts`: PowerShell tool: common parameters (`COMMON_PARAMETERS`, `COMMON_SWITCHES`)
+- `src/tools/PowerShellTool/destructiveCommandWarning.ts`: PowerShell tool: destructive command warning (`getDestructiveCommandWarning`)
+- `src/tools/PowerShellTool/gitSafety.ts`: PowerShell tool: git safety (`isGitInternalPathPS`, `isDotGitPathPS`)
+- `src/tools/PowerShellTool/modeValidation.ts`: PowerShell tool: mode validation (`isSymlinkCreatingCommand`, `checkPermissionMode`)
+- `src/tools/PowerShellTool/pathValidation.ts`: PowerShell tool: path validation (`isDangerousRemovalRawPath`, `dangerousRemovalDeny`)
+- `src/tools/PowerShellTool/powershellPermissions.ts`: PowerShell tool: powershell permissions (`powershellPermissionRule`, `powershellToolCheckExactMatchPermission`)
+- `src/tools/PowerShellTool/powershellSecurity.ts`: PowerShell tool: powershell security (`powershellCommandIsSafe`)
+- `src/tools/PowerShellTool/prompt.ts`: Describe PowerShell usage to the model
+- `src/tools/PowerShellTool/readOnlyValidation.ts`: PowerShell tool: read only validation (`argLeaksValue`, `resolveToCanonical`)
+- `src/tools/PowerShellTool/toolName.ts`: PowerShell tool: tool name (`POWERSHELL_TOOL_NAME`)
+- `src/tools/ProjectWorkflowTool/ProjectWorkflowTool.ts`: Implement the ProjectWorkflow tool
+- `src/tools/ProjectWorkflowTool/constants.ts`: ProjectWorkflow tool: constants (`PROJECT_WORKFLOW_TOOL_NAME`)
+- `src/tools/PtyTool/PtyTool.ts`: Implement the Pty tool
+- `src/tools/PtyTool/UI.tsx`: Render Pty calls and results
+- `src/tools/PtyTool/prompt.ts`: Describe Pty usage to the model
+- `src/tools/REPLTool/constants.ts`: REPL tool: constants (`isReplModeEnabled`, `REPL_TOOL_NAME`)
+- `src/tools/REPLTool/primitiveTools.ts`: REPL tool: primitive tools (`getReplPrimitiveTools`)
+- `src/tools/ReadMcpResourceTool/ReadMcpResourceTool.ts`: Implement the ReadMcpResource tool
+- `src/tools/ReadMcpResourceTool/UI.tsx`: Render ReadMcpResource calls and results
+- `src/tools/ReadMcpResourceTool/prompt.ts`: Describe ReadMcpResource usage to the model
+- `src/tools/RemoteTriggerTool/RemoteTriggerTool.ts`: Implement the RemoteTrigger tool
+- `src/tools/RemoteTriggerTool/UI.tsx`: Render RemoteTrigger calls and results
+- `src/tools/RemoteTriggerTool/prompt.ts`: Describe RemoteTrigger usage to the model
+- `src/tools/RepoContextScoutTool/RepoContextScoutTool.ts`: Implement the RepoContextScout tool
+- `src/tools/RepoContextScoutTool/constants.ts`: RepoContextScout tool: constants (`REPO_CONTEXT_SCOUT_TOOL_NAME`)
+- `src/tools/ScheduleCronTool/CronCreateTool.ts`: ScheduleCron tool: cron create tool (`CronCreateTool`, `CreateOutput`)
+- `src/tools/ScheduleCronTool/CronDeleteTool.ts`: ScheduleCron tool: cron delete tool (`CronDeleteTool`, `DeleteOutput`)
+- `src/tools/ScheduleCronTool/CronListTool.ts`: ScheduleCron tool: cron list tool (`CronListTool`, `ListOutput`)
+- `src/tools/ScheduleCronTool/UI.tsx`: Render ScheduleCron calls and results
+- `src/tools/ScheduleCronTool/prompt.ts`: Describe ScheduleCron usage to the model
+- `src/tools/SendMessageTool/SendMessageTool.ts`: Implement the SendMessage tool
+- `src/tools/SendMessageTool/UI.tsx`: Render SendMessage calls and results
+- `src/tools/SendMessageTool/constants.ts`: SendMessage tool: constants (`SEND_MESSAGE_TOOL_NAME`)
+- `src/tools/SendMessageTool/prompt.ts`: Describe SendMessage usage to the model
+- `src/tools/SkillTool/SkillTool.ts`: Implement the Skill tool
+- `src/tools/SkillTool/UI.tsx`: Render Skill calls and results
+- `src/tools/SkillTool/constants.ts`: Skill tool: constants (`SKILL_TOOL_NAME`)
+- `src/tools/SkillTool/prompt.ts`: Describe Skill usage to the model
+- `src/tools/SleepTool/prompt.ts`: Describe Sleep usage to the model
+- `src/tools/SnapshotTool/SnapshotTool.ts`: Implement the Snapshot tool
+- `src/tools/SnapshotTool/UI.tsx`: Render Snapshot calls and results
+- `src/tools/SnapshotTool/prompt.ts`: Describe Snapshot usage to the model
+- `src/tools/SyntheticOutputTool/SyntheticOutputTool.ts`: Implement the SyntheticOutput tool
+- `src/tools/TaskCreateTool/TaskCreateTool.ts`: Implement the TaskCreate tool
+- `src/tools/TaskCreateTool/constants.ts`: TaskCreate tool: constants (`TASK_CREATE_TOOL_NAME`)
+- `src/tools/TaskCreateTool/prompt.ts`: Describe TaskCreate usage to the model
+- `src/tools/TaskGetTool/TaskGetTool.ts`: Implement the TaskGet tool
+- `src/tools/TaskGetTool/constants.ts`: TaskGet tool: constants (`TASK_GET_TOOL_NAME`)
+- `src/tools/TaskGetTool/prompt.ts`: Describe TaskGet usage to the model
+- `src/tools/TaskListTool/TaskListTool.ts`: Implement the TaskList tool
+- `src/tools/TaskListTool/constants.ts`: TaskList tool: constants (`TASK_LIST_TOOL_NAME`)
+- `src/tools/TaskListTool/prompt.ts`: Describe TaskList usage to the model
+- `src/tools/TaskOutputTool/TaskOutputTool.tsx`: Implement the TaskOutput tool
+- `src/tools/TaskOutputTool/constants.ts`: TaskOutput tool: constants (`TASK_OUTPUT_TOOL_NAME`, `TASK_OUTPUT_MAX_TIMEOUT_MS`)
+- `src/tools/TaskStopTool/TaskStopTool.ts`: Implement the TaskStop tool
+- `src/tools/TaskStopTool/UI.tsx`: Render TaskStop calls and results
+- `src/tools/TaskStopTool/prompt.ts`: Describe TaskStop usage to the model
+- `src/tools/TaskUpdateTool/TaskUpdateTool.ts`: Implement the TaskUpdate tool
+- `src/tools/TaskUpdateTool/constants.ts`: TaskUpdate tool: constants (`TASK_UPDATE_TOOL_NAME`)
+- `src/tools/TaskUpdateTool/prompt.ts`: Describe TaskUpdate usage to the model
+- `src/tools/TodoWriteTool/TodoWriteTool.test.ts`: Test todo write tool: normalizes multiple active items without a validation retry
+- `src/tools/TodoWriteTool/TodoWriteTool.ts`: Implement the TodoWrite tool
+- `src/tools/TodoWriteTool/constants.ts`: TodoWrite tool: constants (`TODO_WRITE_TOOL_NAME`)
+- `src/tools/TodoWriteTool/prompt.ts`: Describe TodoWrite usage to the model
+- `src/tools/TodoWriteTool/todoState.ts`: TodoWrite tool: todo state (`normalizeTodoProgress`, `todoListsEqual`)
+- `src/tools/ToolOutputRetrieveTool/ToolOutputRetrieveTool.ts`: Implement the ToolOutputRetrieve tool
+- `src/tools/ToolOutputRetrieveTool/constants.ts`: ToolOutputRetrieve tool: constants (`TOOL_OUTPUT_RETRIEVE_TOOL_NAME`)
+- `src/tools/ToolSearchTool/ToolSearchTool.ts`: Implement the ToolSearch tool
+- `src/tools/ToolSearchTool/constants.ts`: ToolSearch tool: constants (`TOOL_SEARCH_TOOL_NAME`)
+- `src/tools/ToolSearchTool/inputSchema.ts`: ToolSearch tool: input schema (`toolSearchInputSchema`, `ToolSearchInputSchema`)
+- `src/tools/ToolSearchTool/prompt.ts`: Describe ToolSearch usage to the model
+- `src/tools/TreeTool/TreeTool.ts`: Implement the Tree tool
+- `src/tools/TreeTool/prompt.ts`: Describe Tree usage to the model
+- `src/tools/VisualDesignAuditTool/VisualDesignAuditTool.ts`: Implement the VisualDesignAudit tool
+- `src/tools/VisualDesignAuditTool/constants.ts`: VisualDesignAudit tool: constants (`VISUAL_DESIGN_AUDIT_TOOL_NAME`)
+- `src/tools/WebFetchTool/UI.tsx`: Render WebFetch calls and results
+- `src/tools/WebFetchTool/WebFetchTool.ts`: Implement the WebFetch tool
+- `src/tools/WebFetchTool/excerpt.test.ts`: Test excerpt: a page that fits inline is left alone
+- `src/tools/WebFetchTool/excerpt.ts`: WebFetch tool: excerpt (`excerptPageForPrompt`, `buildPageExcerptNote`)
+- `src/tools/WebFetchTool/htmlToMarkdown.test.ts`: Test html to markdown: isExecutableScriptType
+- `src/tools/WebFetchTool/htmlToMarkdown.ts`: WebFetch tool: html to markdown (`isExecutableScriptType`, `createHtmlToMarkdown`)
+- `src/tools/WebFetchTool/preapproved.ts`: WebFetch tool: preapproved (`isPreapprovedHost`, `PREAPPROVED_HOSTS`)
+- `src/tools/WebFetchTool/prompt.ts`: Describe WebFetch usage to the model
+- `src/tools/WebFetchTool/utils.ts`: WebFetch tool: utils (`clearWebFetchCache`, `isPreapprovedUrl`)
+- `src/tools/WebSearchTool/UI.tsx`: Render WebSearch calls and results
+- `src/tools/WebSearchTool/WebSearchTool.ts`: Implement the WebSearch tool
+- `src/tools/WebSearchTool/firecrawl.ts`: WebSearch tool: firecrawl (`getFirecrawlApiUrl`, `getFirecrawlApiKey`)
+- `src/tools/WebSearchTool/formatResults.test.ts`: Test format results: results within budget are byte-identical to the previous format
+- `src/tools/WebSearchTool/formatResults.ts`: WebSearch tool: format results (`truncateForToolResult`, `formatWebSearchResultsForModel`)
+- `src/tools/WebSearchTool/mcpWebSearch.test.ts`: Test mcp web search: parses plain JSON-RPC responses
+- `src/tools/WebSearchTool/mcpWebSearch.ts`: WebSearch tool: mcp web search (`parseMcpWebSearchHits`, `parseMcpWebSearchResponse`)
+- `src/tools/WebSearchTool/prompt.ts`: Describe WebSearch usage to the model
+- `src/tools/WorkflowRecipeTool/WorkflowRecipeTool.ts`: Implement the WorkflowRecipe tool
+- `src/tools/WorkflowRecipeTool/constants.ts`: WorkflowRecipe tool: constants (`WORKFLOW_RECIPE_TOOL_NAME`)
+- `src/tools/WorkflowTool/constants.ts`: Workflow tool: constants (`WORKFLOW_TOOL_NAME`)
+- `src/tools/shared/gitOperationTracking.ts`: shared tool: git operation tracking (`parseGitCommitId`, `detectGitOperation`)
+- `src/tools/shared/htmlArtifacts.ts`: shared tool: html artifacts (`htmlEscape`, `slugifyArtifactTitle`)
+- `src/tools/testing/TestingPermissionTool.tsx`: testing tool: testing permission tool (`TestingPermissionTool`)
+- `src/tools/utils.ts`: Tool runtime: utils (`tagMessagesWithToolUseID`, `getToolUseIDFromParentMessage`)
+
+#### src/types
+
+- `src/types/command.ts`: Shared types: command (`Command`, `getCommandName`)
+- `src/types/connectorText.ts`: Shared types: connector text (`isConnectorTextBlock`, `ConnectorTextBlock`)
+- `src/types/generated/events_mono/claude_code/v1/claude_code_internal_event.ts`: Shared types: claude code internal event (`ClaudeCodeInternalEvent`, `GitHubActionsMetadata`)
+- `src/types/generated/events_mono/common/v1/auth.ts`: Shared types: auth (`PublicApiAuth`)
+- `src/types/generated/events_mono/growthbook/v1/growthbook_experiment_event.ts`: Shared types: growthbook experiment event (`GrowthbookExperimentEvent`)
+- `src/types/generated/google/protobuf/timestamp.ts`: Shared types: timestamp (`Timestamp`)
+- `src/types/hooks.ts`: Shared types: hooks (`isHookEvent`, `isSyncHookJSONOutput`)
+- `src/types/ids.ts`: Shared types: ids (`asSessionId`, `asAgentId`)
+- `src/types/logs.ts`: Shared types: logs (`sortLogs`, `SerializedMessage`)
+- `src/types/permissions.ts`: Shared types: permissions (`EXTERNAL_PERMISSION_MODES`, `ExternalPermissionMode`)
+- `src/types/plugin.ts`: Shared types: plugin (`getPluginErrorMessage`, `isPluginNotice`)
+- `src/types/textInputTypes.ts`: Shared types: text input types (`isValidImagePaste`, `getImagePasteIds`)
+
+#### src/upstreamproxy
+
+- `src/upstreamproxy/relay.ts`: Upstream proxy: relay (`encodeChunk`, `decodeChunk`)
+- `src/upstreamproxy/upstreamproxy.ts`: Upstream proxy: upstreamproxy (`initUpstreamProxy`, `getUpstreamProxyEnv`)
+
+#### src/utils
+
+- `src/utils/CircularBuffer.ts`: Shared utility: circular buffer (`CircularBuffer`)
+- `src/utils/Cursor.ts`: Shared utility: cursor (`Cursor`, `pushToKillRing`)
+- `src/utils/QueryGuard.ts`: Shared utility: query guard (`QueryGuard`)
+- `src/utils/Shell.ts`: Shared utility: shell (`findSuitableShell`, `exec`)
+- `src/utils/ShellCommand.ts`: Shared utility: shell command (`ShellCommand`, `wrapSpawn`)
+- `src/utils/abortController.test.ts`: Test abort controller: stands in for its parent: an abort on either side reaches the other
+- `src/utils/abortController.ts`: Shared utility: abort controller (`createAbortController`, `createChildAbortController`)
+- `src/utils/activityManager.ts`: Shared utility: activity manager (`ActivityManager`, `activityManager`)
+- `src/utils/advisor.ts`: Shared utility: advisor (`isAdvisorBlock`, `isAdvisorEnabled`)
+- `src/utils/agentContext.ts`: Shared utility: agent context (`AgentContext`, `getAgentContext`)
+- `src/utils/agentConversations.test.ts`: Test agent conversations: listConversationAgents
+- `src/utils/agentConversations.ts`: Shared utility: agent conversations (`isAgentToolName`, `agentIdOfToolResult`)
+- `src/utils/agentFileClaims.test.ts`: Test agent file claims: the main session is never blocked and never claims
+- `src/utils/agentFileClaims.ts`: Shared utility: agent file claims (`beginAgentFileScope`, `endAgentFileScope`)
+- `src/utils/agentId.ts`: Shared utility: agent id (`formatAgentId`, `parseAgentId`)
+- `src/utils/agentSwarmsEnabled.test.ts`: Test agent swarms enabled: the gate is off
+- `src/utils/agentSwarmsEnabled.ts`: Shared utility: agent swarms enabled (`isAgentSwarmsEnabled`)
+- `src/utils/agenticSessionSearch.ts`: Shared utility: agentic session search (`agenticSessionSearch`)
+- `src/utils/analyzeContext.ts`: Shared utility: analyze context (`countToolDefinitionTokens`, `countMcpToolTokens`)
+- `src/utils/ansiToPng.ts`: Shared utility: ansi to png (`ansiToPng`, `AnsiToPngOptions`)
+- `src/utils/ansiToSvg.ts`: Shared utility: ansi to svg (`ansiToSvg`, `parseAnsi`)
+- `src/utils/api.ts`: Shared utility: api (`toolToAPISchema`, `logAPIPrefix`)
+- `src/utils/apiPreconnect.ts`: Shared utility: api preconnect (`preconnectAnthropicApi`)
+- `src/utils/appleTerminalBackup.ts`: Shared utility: apple terminal backup (`markTerminalSetupInProgress`, `markTerminalSetupComplete`)
+- `src/utils/argumentSubstitution.ts`: Shared utility: argument substitution (`parseArguments`, `parseArgumentNames`)
+- `src/utils/array.ts`: Shared utility: array (`intersperse`, `count`)
+- `src/utils/asciicast.ts`: Shared utility: asciicast (`getRecordFilePath`, `getSessionRecordingPaths`)
+- `src/utils/atomicFile.ts`: Shared utility: atomic file (`atomicReplaceTextFile`)
+- `src/utils/attachments.ts`: Shared utility: attachments (`getAttachments`, `getQueuedCommandAttachments`)
+- `src/utils/attribution.ts`: Shared utility: attribution (`getAttributionTexts`, `countUserPromptsInMessages`)
+- `src/utils/auth.ts`: Shared utility: auth (`isAnthropicAuthEnabled`, `getAuthTokenSource`)
+- `src/utils/authFileDescriptor.ts`: Shared utility: auth file descriptor (`maybePersistTokenForSubprocesses`, `readTokenFromWellKnownFile`)
+- `src/utils/authPortable.ts`: Shared utility: auth portable (`maybeRemoveApiKeyFromMacOSKeychainThrows`, `normalizeApiKeyForConfig`)
+- `src/utils/autoModeDenials.ts`: Shared utility: auto mode denials (`recordAutoModeDenial`, `getAutoModeDenials`)
+- `src/utils/autoRunIssue.tsx`: Shared utility: auto run issue (`AutoRunIssueNotification`, `shouldAutoRunIssue`)
+- `src/utils/autoUpdater.ts`: Shared utility: auto updater (`assertMinVersion`, `getMaxVersion`)
+- `src/utils/aws.ts`: Shared utility: aws (`isAwsCredentialsProviderError`, `isValidAwsStsOutput`)
+- `src/utils/awsAuthStatusManager.ts`: Shared utility: aws auth status manager (`AwsAuthStatusManager`, `AwsAuthStatus`)
+- `src/utils/background/remote/preconditions.ts`: Background processes: preconditions (`checkNeedsClaudeAiLogin`, `checkIsGitClean`)
+- `src/utils/background/remote/remoteSession.ts`: Background processes: remote session (`checkBackgroundRemoteSessionEligibility`, `BackgroundRemoteSession`)
+- `src/utils/backgroundHousekeeping.ts`: Shared utility: background housekeeping (`startBackgroundHousekeeping`)
+
+##### src/utils/bash
+
+- `src/utils/bash/ParsedCommand.ts`: Bash analysis: parsed command (`RegexParsedCommand_DEPRECATED`, `buildParsedCommandFromRoot`)
+- `src/utils/bash/ShellSnapshot.ts`: Bash analysis: shell snapshot (`createRipgrepShellIntegration`, `createFindGrepShellIntegration`)
+- `src/utils/bash/ast.ts`: Bash analysis: ast (`nodeTypeId`, `parseForSecurity`)
+- `src/utils/bash/bashParser.ts`: Bash analysis: bash parser (`ensureParserInitialized`, `getParserModule`)
+- `src/utils/bash/bashPipeCommand.ts`: Bash analysis: bash pipe command (`rearrangePipeCommand`)
+- `src/utils/bash/commands.ts`: Bash analysis: commands (`splitCommandWithOperators`, `filterControlOperators`)
+- `src/utils/bash/defensiveRewrites.test.ts`: Test defensive rewrites: removes CR from heredoc body so terminator matches
+- `src/utils/bash/defensiveRewrites.ts`: Bash analysis: defensive rewrites (`stripCommandGarbage`, `normalizeUnicodeSpacesOutsideQuotes`)
+- `src/utils/bash/heredoc.ts`: Bash analysis: heredoc (`extractHeredocs`, `restoreHeredocs`)
+- `src/utils/bash/parser.ts`: Bash analysis: parser (`ensureInitialized`, `parseCommand`)
+- `src/utils/bash/prefix.ts`: Bash analysis: prefix (`getCommandPrefixStatic`, `getCompoundCommandPrefixesStatic`)
+- `src/utils/bash/registry.ts`: Bash analysis: registry (`loadFigSpec`, `CommandSpec`)
+- `src/utils/bash/shellCompletion.ts`: Bash analysis: shell completion (`getShellCompletions`, `ShellCompletionType`)
+- `src/utils/bash/shellPrefix.ts`: Bash analysis: shell prefix (`formatShellPrefixCommand`)
+- `src/utils/bash/shellQuote.ts`: Bash analysis: shell quote (`tryParseShellCommand`, `tryQuoteShellArgs`)
+- `src/utils/bash/shellQuoting.test.ts`: Test shell quoting: preserves jq not-equals filters
+- `src/utils/bash/shellQuoting.ts`: Bash analysis: shell quoting (`quoteShellCommand`, `hasStdinRedirect`)
+- `src/utils/bash/specs/alias.ts`: Bash analysis: alias (`alias`)
+- `src/utils/bash/specs/index.ts`: Bash analysis: specs
+- `src/utils/bash/specs/nohup.ts`: Bash analysis: nohup (`nohup`)
+- `src/utils/bash/specs/pyright.ts`: Bash analysis: pyright
+- `src/utils/bash/specs/sleep.ts`: Bash analysis: sleep (`sleep`)
+- `src/utils/bash/specs/srun.ts`: Bash analysis: srun (`srun`)
+- `src/utils/bash/specs/time.ts`: Bash analysis: time (`time`)
+- `src/utils/bash/specs/timeout.ts`: Bash analysis: timeout (`timeout`)
+- `src/utils/bash/treeSitterAnalysis.ts`: Bash analysis: tree sitter analysis (`TreeSitterAnalysis`, `extractQuoteContext`)
+- `src/utils/betas.ts`: Shared utility: betas (`filterAllowedSdkBetas`, `modelSupportsISP`)
+- `src/utils/billing.ts`: Shared utility: billing (`hasConsoleBillingAccess`, `setMockBillingAccessOverride`)
+- `src/utils/binaryCheck.ts`: Shared utility: binary check (`isBinaryInstalled`, `clearBinaryCache`)
+- `src/utils/blindToolCallValidation.ts`: Shared utility: blind tool call validation (`resetBlindCallValidatorCache`, `checkBlindDeferredCallInput`)
+- `src/utils/browser.test.ts`: Test browser: caret-escapes every cmd metacharacter in a bare target
+- `src/utils/browser.ts`: Shared utility: browser (`escapeForCmdStart`, `openPath`)
+- `src/utils/bufferedWriter.ts`: Shared utility: buffered writer (`BufferedWriter`, `createBufferedWriter`)
+- `src/utils/bundledMode.ts`: Shared utility: bundled mode (`isRunningWithBun`, `isInBundledMode`)
+- `src/utils/caCerts.ts`: Shared utility: ca certs (`clearCACertsCache`, `getCACertificates`)
+- `src/utils/caCertsConfig.ts`: Shared utility: ca certs config (`applyExtraCACertsFromConfig`)
+- `src/utils/cachePaths.ts`: Shared utility: cache paths (`CACHE_PATHS`)
+- `src/utils/changeCoupling.test.ts`: Test change coupling: no changed files yields empty result without parsing
+- `src/utils/changeCoupling.ts`: Shared utility: change coupling (`computeCoChangeCoupling`, `collectCoChangeCoupling`)
+- `src/utils/changeRisk.ts`: Shared utility: change risk (`resolveAnalysisRoot`, `collectGitChangeSummary`)
+- `src/utils/classifierApprovals.ts`: Shared utility: classifier approvals (`setClassifierApproval`, `getClassifierApproval`)
+- `src/utils/classifierApprovalsHook.ts`: Shared utility: classifier approvals hook (`useIsClassifierChecking`)
+- `src/utils/claudeCodeHints.ts`: Shared utility: claude code hints (`extractClaudeCodeHints`, `setPendingHint`)
+- `src/utils/claudeDesktop.ts`: Shared utility: claude desktop (`getClaudeDesktopConfigPath`, `readClaudeDesktopMcpServers`)
+- `src/utils/claudeInChrome/chromeNativeHost.ts`: Browser extension integration: chrome native host (`sendChromeMessage`, `runChromeNativeHost`)
+- `src/utils/claudeInChrome/common.ts`: Browser extension integration: common (`isClaudeInChromeAvailable`, `getAllBrowserDataPaths`)
+- `src/utils/claudeInChrome/mcpServer.ts`: Browser extension integration: mcp server (`createChromeContext`, `runClaudeInChromeMcpServer`)
+- `src/utils/claudeInChrome/prompt.ts`: Browser extension integration: claude in chrome prompt (`getChromeSystemPrompt`, `BASE_CHROME_PROMPT`)
+- `src/utils/claudeInChrome/setup.ts`: Browser extension integration: setup (`shouldEnableClaudeInChrome`, `shouldAutoEnableClaudeInChrome`)
+- `src/utils/claudeInChrome/setupPortable.ts`: Browser extension integration: setup portable (`getAllBrowserDataPathsPortable`, `detectExtensionInstallationPortable`)
+- `src/utils/claudeInChrome/toolRendering.tsx`: Browser extension integration: tool rendering (`renderChromeToolResultMessage`, `getClaudeInChromeMCPToolOverrides`)
+- `src/utils/claudemd.ts`: Shared utility: claudemd (`stripHtmlComments`, `processMemoryFile`)
+- `src/utils/cleanup.goal.test.ts`: Test cleanup goal behavior
+- `src/utils/cleanup.ts`: Shared utility: cleanup (`addCleanupResults`, `convertFileNameToDate`)
+- `src/utils/cleanupRegistry.ts`: Shared utility: cleanup registry (`registerCleanup`, `runCleanupFunctions`)
+- `src/utils/cliArgs.ts`: Shared utility: cli args (`eagerParseCliFlag`, `extractArgsAfterDoubleDash`)
+- `src/utils/cliHighlight.ts`: Shared utility: cli highlight (`CliHighlight`, `getCliHighlightPromise`)
+- `src/utils/clipboardImage.test.ts`: Test clipboard image: read script handles clipboard bitmaps
+- `src/utils/clipboardImage.ts`: Shared utility: clipboard image (`getClipboardTextCommand`, `buildClipboardImageScript`)
+- `src/utils/codeIndexing.ts`: Shared utility: code indexing (`detectCodeIndexingFromCommand`, `detectCodeIndexingFromMcpTool`)
+- `src/utils/coerceToolInput.test.ts`: Test coerce tool input: drops null optional/defaulted fields before Zod validation
+- `src/utils/coerceToolInput.ts`: Shared utility: coerce tool input (`coerceToolInput`)
+- `src/utils/collapseBackgroundBashNotifications.ts`: Shared utility: collapse background bash notifications (`collapseBackgroundBashNotifications`)
+- `src/utils/collapseHookSummaries.ts`: Shared utility: collapse hook summaries (`collapseHookSummaries`)
+- `src/utils/collapseReadSearch.ts`: Shared utility: collapse read search (`getToolSearchOrReadInfo`, `getSearchOrReadFromContent`)
+- `src/utils/collapseTeammateShutdowns.ts`: Shared utility: collapse teammate shutdowns (`collapseTeammateShutdowns`)
+- `src/utils/combinedAbortSignal.ts`: Shared utility: combined abort signal (`createCombinedAbortSignal`)
+- `src/utils/commandLifecycle.ts`: Shared utility: command lifecycle (`setCommandLifecycleListener`, `notifyCommandLifecycle`)
+- `src/utils/commitAttribution.ts`: Shared utility: commit attribution (`getAttributionRepoRoot`, `getRepoClassCached`)
+- `src/utils/compactMetadata.ts`: Shared utility: compact metadata (`PreservedSegment`)
+- `src/utils/compactionConfig.ts`: Shared utility: compaction config (`getConfiguredThresholdPercent`, `getConfiguredWindowCap`)
+- `src/utils/compactionSettings.test.ts`: Test compaction settings behavior
+- `src/utils/compactionSettings.ts`: Shared utility: compaction settings (`normalizeThresholdPercent`, `isValidThresholdPercent`)
+- `src/utils/completionCache.ts`: Shared utility: completion cache (`setupShellCompletion`, `regenerateCompletionCache`)
+
+##### src/utils/computerUse
+
+- `src/utils/computerUse/appNames.ts`: Desktop automation: app names (`filterAppsForDescription`)
+- `src/utils/computerUse/cleanup.ts`: Desktop automation: cleanup (`cleanupComputerUseAfterTurn`)
+- `src/utils/computerUse/common.ts`: Desktop automation: common (`getTerminalBundleId`, `isComputerUseMCPServer`)
+- `src/utils/computerUse/computerUseLock.ts`: Desktop automation: computer use lock (`checkComputerUseLock`, `isLockHeldLocally`)
+- `src/utils/computerUse/drainRunLoop.ts`: Desktop automation: drain run loop (`drainRunLoop`, `retainPump`)
+- `src/utils/computerUse/escHotkey.ts`: Desktop automation: esc hotkey (`registerEscHotkey`, `unregisterEscHotkey`)
+- `src/utils/computerUse/executor.ts`: Desktop automation: executor (`createCliExecutor`, `unhideComputerUseApps`)
+- `src/utils/computerUse/gates.ts`: Desktop automation: gates (`getChicagoEnabled`, `getChicagoSubGates`)
+- `src/utils/computerUse/hostAdapter.ts`: Desktop automation: host adapter (`getComputerUseHostAdapter`)
+- `src/utils/computerUse/inputLoader.ts`: Desktop automation: input loader (`requireComputerUseInput`)
+- `src/utils/computerUse/mcpServer.ts`: Desktop automation: mcp server (`createComputerUseMcpServerForCli`, `runComputerUseMcpServer`)
+- `src/utils/computerUse/setup.ts`: Desktop automation: setup (`setupComputerUseMCP`)
+- `src/utils/computerUse/swiftLoader.ts`: Desktop automation: swift loader (`requireComputerUseSwift`, `ComputerUseAPI`)
+- `src/utils/computerUse/toolRendering.tsx`: Desktop automation: tool rendering (`getComputerUseMCPRenderingOverrides`)
+- `src/utils/computerUse/wrapper.tsx`: Desktop automation: wrapper (`buildSessionContext`, `getComputerUseMCPToolOverrides`)
+- `src/utils/concurrentSessions.ts`: Shared utility: concurrent sessions (`isBgSession`, `registerSession`)
+- `src/utils/config.ts`: Shared utility: config (`isGlobalConfigKey`, `resetTrustDialogAcceptedCacheForTesting`)
+- `src/utils/configConstants.ts`: Shared utility: config constants (`NOTIFICATION_CHANNELS`, `EDITOR_MODES`)
+- `src/utils/connectAttemptTimeout.test.ts`: Test connect attempt timeout: raises Node's 250 ms default to 2 s
+- `src/utils/connectAttemptTimeout.ts`: Shared utility: connect attempt timeout (`configureConnectAttemptTimeout`, `CONNECT_ATTEMPT_TIMEOUT_MS`)
+- `src/utils/contentArray.ts`: Shared utility: content array (`insertBlockAfterToolResults`)
+- `src/utils/context.ts`: Shared utility: context (`is1mContextDisabled`, `has1mContext`)
+- `src/utils/contextAnalysis.ts`: Shared utility: context analysis (`analyzeContext`, `tokenStatsToStatsigMetrics`)
+- `src/utils/contextBaseline.test.ts`: Test context baseline: leaves usage alone when nothing has been measured
+- `src/utils/contextBaseline.ts`: Shared utility: context baseline (`getContextBaselineTokens`, `setContextBaselineTokens`)
+- `src/utils/contextSuggestions.ts`: Shared utility: context suggestions (`generateContextSuggestions`, `SuggestionSeverity`)
+- `src/utils/controlMessageCompat.ts`: Shared utility: control message compat (`normalizeControlMessageKeys`)
+- `src/utils/conversationRecovery.ts`: Shared utility: conversation recovery (`extractTeleportResumeData`, `deserializeMessages`)
+- `src/utils/correctionMining.test.ts`: Test correction mining: is_error true is a failure
+- `src/utils/correctionMining.ts`: Shared utility: correction mining (`isFailureResult`, `extractErrorExcerpt`)
+- `src/utils/cron.ts`: Shared utility: cron (`parseCronExpression`, `computeNextCronRun`)
+- `src/utils/cronJitterConfig.ts`: Shared utility: cron jitter config (`getCronJitterConfig`)
+- `src/utils/cronScheduler.ts`: Shared utility: cron scheduler (`isRecurringTaskAged`, `CronScheduler`)
+- `src/utils/cronTasks.ts`: Shared utility: cron tasks (`getCronFilePath`, `readCronTasks`)
+- `src/utils/cronTasksLock.ts`: Shared utility: cron tasks lock (`tryAcquireSchedulerLock`, `releaseSchedulerLock`)
+- `src/utils/crossProjectResume.ts`: Shared utility: cross project resume (`checkCrossProjectResume`, `CrossProjectResumeResult`)
+- `src/utils/crypto.ts`: Shared utility: crypto (`randomUUID`)
+- `src/utils/cwd.ts`: Shared utility: cwd (`runWithCwdOverride`, `pwd`)
+- `src/utils/debug.ts`: Shared utility: debug (`enableDebugLogging`, `setHasFormattedOutput`)
+- `src/utils/debugFilter.ts`: Shared utility: debug filter (`DebugFilter`, `extractDebugCategories`)
+- `src/utils/deepLink/banner.ts`: Deep links: banner (`buildDeepLinkBanner`, `readLastFetchTime`)
+- `src/utils/deepLink/parseDeepLink.ts`: Deep links: parse deep link (`parseDeepLink`, `buildDeepLink`)
+- `src/utils/deepLink/protocolHandler.ts`: Deep links: protocol handler (`handleDeepLinkUri`, `handleUrlSchemeLaunch`)
+- `src/utils/deepLink/registerProtocol.ts`: Deep links: register protocol (`registerProtocolHandler`, `isProtocolHandlerCurrent`)
+- `src/utils/deepLink/terminalLauncher.ts`: Deep links: terminal launcher (`detectTerminal`, `launchInTerminal`)
+- `src/utils/deepLink/terminalPreference.ts`: Deep links: terminal preference (`updateDeepLinkTerminalPreference`)
+- `src/utils/degenerateRepetition.test.ts`: Test degenerate repetition: detects the reported apology loop
+- `src/utils/degenerateRepetition.ts`: Shared utility: degenerate repetition (`detectDegenerateRepetition`, `trimRepeatedTail`)
+- `src/utils/desktopDeepLink.ts`: Shared utility: desktop deep link (`getDesktopInstallStatus`, `openCurrentSessionInDesktop`)
+- `src/utils/desktopUse/nutJsDesktopAdapter.ts`: desktop use: nut js desktop adapter (`normalizeHotkeyInput`, `takeDesktopScreenshot`)
+- `src/utils/detectRepository.ts`: Shared utility: detect repository (`clearRepositoryCaches`, `detectCurrentRepository`)
+- `src/utils/diagLogs.ts`: Shared utility: diag logs (`logForDiagnosticsNoPII`, `withDiagnosticsTiming`)
+- `src/utils/diff.ts`: Shared utility: diff (`adjustHunkLineNumbers`, `countLinesChanged`)
+- `src/utils/diffTruncate.ts`: Shared utility: diff truncate (`countDiffRows`, `truncateHunks`)
+- `src/utils/directMemberMessage.ts`: Shared utility: direct member message (`parseDirectMemberMessage`, `sendDirectMemberMessage`)
+- `src/utils/displayTags.ts`: Shared utility: display tags (`stripDisplayTags`, `stripDisplayTagsAllowEmpty`)
+- `src/utils/doctorContextWarnings.ts`: Shared utility: doctor context warnings (`checkContextWarnings`, `ContextWarning`)
+- `src/utils/doctorDiagnostic.ts`: Shared utility: doctor diagnostic (`getCurrentInstallationType`, `getInvokedBinary`)
+- `src/utils/dxt/helpers.ts`: dxt: helpers (`validateManifest`, `parseAndValidateManifestFromText`)
+- `src/utils/dxt/zip.ts`: dxt: zip (`isPathSafe`, `validateZipFile`)
+- `src/utils/earlyInput.ts`: Shared utility: early input (`startCapturingEarlyInput`, `stopCapturingEarlyInput`)
+- `src/utils/editor.ts`: Shared utility: editor (`classifyGuiEditor`, `openFileInExternalEditor`)
+- `src/utils/effort.ts`: Shared utility: effort (`modelSupportsEffort`, `getAntigravityTierEffort`)
+- `src/utils/effortValue.ts`: Shared utility: effort value (`EffortValue`, `isEffortLevel`)
+- `src/utils/embeddedTools.ts`: Shared utility: embedded tools (`hasEmbeddedSearchTools`, `embeddedSearchToolsBinaryPath`)
+- `src/utils/env.ts`: Shared utility: env (`getHostPlatformForAnalytics`, `env`)
+- `src/utils/envDynamic.ts`: Shared utility: env dynamic (`getTerminalWithJetBrainsDetectionAsync`, `getTerminalWithJetBrainsDetection`)
+- `src/utils/envUtils.ts`: Shared utility: env utils (`getTeamsDir`, `hasNodeOption`)
+- `src/utils/envValidation.ts`: Shared utility: env validation (`validateBoundedIntEnvVar`, `EnvVarValidationResult`)
+- `src/utils/errorLogSink.ts`: Shared utility: error log sink (`getErrorsPath`, `getMCPLogsPath`)
+- `src/utils/errors.ts`: Shared utility: errors (`ClaudeError`, `MalformedCommandError`)
+- `src/utils/exampleCommands.ts`: Shared utility: example commands (`countAndSortItems`, `pickDiverseCoreFiles`)
+- `src/utils/execFileNoThrow.test.ts`: Test exec file no throw: uses the configured absolute SystemRoot on any drive
+- `src/utils/execFileNoThrow.ts`: Shared utility: exec file no throw (`execFileNoThrow`, `resolveWindowsTaskkillPath`)
+- `src/utils/execFileNoThrowPortable.ts`: Shared utility: exec file no throw portable (`execSyncWithDefaults_DEPRECATED`)
+- `src/utils/execSyncWrapper.ts`: Shared utility: exec sync wrapper (`execSync_DEPRECATED`)
+- `src/utils/executablePath.ts`: Shared utility: executable path (`executablePaths`)
+- `src/utils/exportRenderer.tsx`: Shared utility: export renderer (`streamRenderedMessages`, `renderMessagesToPlainText`)
+- `src/utils/extraUsage.ts`: Shared utility: extra usage (`isBilledAsExtraUsage`)
+- `src/utils/fallback/apply.ts`: fallback: apply (`applyFallbackTargetToRuntime`)
+- `src/utils/fallback/detect.ts`: fallback: detect (`isFallbackEligibleAPIErrorMessage`, `isFallbackEligibleThrownError`)
+- `src/utils/fallback/state.ts`: fallback: state (`getConfiguredFallbackTargets`, `hasConfiguredFallbackTargets`)
+- `src/utils/fastMode.ts`: Shared utility: fast mode (`isFastModeEnabled`, `isFastModeAvailable`)
+- `src/utils/file.ts`: Shared utility: file (`pathExists`, `readFileSafe`)
+- `src/utils/fileHistory.ts`: Shared utility: file history (`fileHistoryEnabled`, `fileHistoryTrackEdit`)
+- `src/utils/fileOperationAnalytics.ts`: Shared utility: file operation analytics (`logFileOperation`)
+- `src/utils/filePersistence/filePersistence.ts`: File persistence: file persistence (`runFilePersistence`, `executeFilePersistence`)
+- `src/utils/filePersistence/outputsScanner.ts`: File persistence: outputs scanner (`logDebug`, `getEnvironmentKind`)
+- `src/utils/fileRead.ts`: Shared utility: file read (`detectEncodingForResolvedPath`, `detectLineEndingsForString`)
+- `src/utils/fileReadCache.ts`: Shared utility: file read cache (`fileReadCache`, `FileReadCache`)
+- `src/utils/fileStateCache.ts`: Shared utility: file state cache (`FileStateCache`, `readStillMatchesFile`)
+- `src/utils/fileUrls.test.ts`: Test file urls: resolves file://.tau artifacts from the workspace cwd
+- `src/utils/fileUrls.ts`: Shared utility: file urls (`pathToLocalFileUrl`, `resolveLocalFileUrlTarget`)
+- `src/utils/findExecutable.ts`: Shared utility: find executable (`findExecutable`)
+- `src/utils/fingerprint.ts`: Shared utility: fingerprint (`extractFirstMessageText`, `computeFingerprint`)
+- `src/utils/folderTree.test.ts`: Test folder tree: buildFolderTree
+- `src/utils/folderTree.ts`: Shared utility: folder tree (`buildFolderTree`, `compareNames`)
+- `src/utils/forcedProvider.test.ts`: Test forced provider: keeps an agent provider scoped across awaits
+- `src/utils/forcedProvider.ts`: Shared utility: forced provider (`runWithForcedProvider`, `runOutsideProviderScope`)
+- `src/utils/foreignRuleFormats.ts`: Shared utility: foreign rule formats (`normalizeRulePatterns`, `classifyForeignRule`)
+- `src/utils/forkedAgent.ts`: Shared utility: forked agent (`saveCacheSafeParams`, `getLastCacheSafeParams`)
+- `src/utils/format.ts`: Shared utility: format (`codeSpan`, `formatFileSize`)
+- `src/utils/formatBriefTimestamp.ts`: Shared utility: format brief timestamp (`formatBriefTimestamp`)
+- `src/utils/fpsTracker.ts`: Shared utility: fps tracker (`FpsTracker`, `FpsMetrics`)
+- `src/utils/frontmatterParser.ts`: Shared utility: frontmatter parser (`parseFrontmatter`, `splitPathInFrontmatter`)
+- `src/utils/fsOperations.ts`: Shared utility: fs operations (`FsOperations`, `safeResolvePath`)
+- `src/utils/fullscreen.ts`: Shared utility: fullscreen (`isTmuxControlMode`, `isFullscreenEnvEnabled`)
+- `src/utils/generatedFiles.ts`: Shared utility: generated files (`isGeneratedFile`, `filterGeneratedFiles`)
+- `src/utils/generators.ts`: Shared utility: generators (`returnValue`, `toArray`)
+- `src/utils/genericProcessUtils.ts`: Shared utility: generic process utils (`isProcessRunning`, `getAncestorPidsAsync`)
+- `src/utils/getWorktreePaths.ts`: Shared utility: get worktree paths (`getWorktreePaths`)
+- `src/utils/getWorktreePathsPortable.ts`: Shared utility: get worktree paths portable (`getWorktreePathsPortable`)
+- `src/utils/ghPrStatus.ts`: Shared utility: gh pr status (`deriveReviewState`, `fetchPrStatus`)
+- `src/utils/git.ts`: Shared utility: git (`getGitDir`, `isAtGitRoot`)
+- `src/utils/git/gitConfigParser.ts`: Git integration: git config parser (`parseGitConfigValue`, `parseConfigString`)
+- `src/utils/git/gitFilesystem.ts`: Git integration: git filesystem (`clearResolveGitDirCache`, `resolveGitDir`)
+- `src/utils/git/gitignore.ts`: Git integration: gitignore (`isPathGitignored`, `getGlobalGitignorePath`)
+- `src/utils/gitDiff.ts`: Shared utility: git diff (`fetchGitDiff`, `fetchGitDiffHunks`)
+- `src/utils/gitSettings.ts`: Shared utility: git settings (`shouldIncludeGitInstructions`)
+- `src/utils/github/ghAuthStatus.ts`: github: gh auth status (`GhAuthStatus`, `getGhAuthStatus`)
+- `src/utils/githubRepoPathMapping.ts`: Shared utility: github repo path mapping (`updateGithubRepoPathMapping`, `getKnownPathsForRepo`)
+- `src/utils/glob.test.ts`: Test glob: Glob after the sorted listing times out
+- `src/utils/glob.ts`: Shared utility: glob (`glob`, `extractGlobBaseDirectory`)
+- `src/utils/gracefulShutdown.ts`: Shared utility: graceful shutdown (`gracefulShutdown`, `gracefulShutdownSync`)
+- `src/utils/groupToolUses.ts`: Shared utility: group tool uses (`applyGrouping`, `MessageWithoutProgress`)
+- `src/utils/handlePromptSubmit.ts`: Shared utility: handle prompt submit (`handlePromptSubmit`, `PromptInputHelpers`)
+- `src/utils/hash.ts`: Shared utility: hash (`djb2Hash`, `hashContent`)
+- `src/utils/headlessProfiler.ts`: Shared utility: headless profiler (`headlessProfilerStartTurn`, `headlessProfilerCheckpoint`)
+- `src/utils/heapDumpService.ts`: Shared utility: heap dump service (`captureMemoryDiagnostics`, `performHeapDump`)
+- `src/utils/heatmap.ts`: Shared utility: heatmap (`generateHeatmap`, `HeatmapOptions`)
+- `src/utils/hiddenBashMessage.test.ts`: Test hidden bash message: hidden bash output (!!cmd)
+- `src/utils/hiddenBashMessage.ts`: Shared utility: hidden bash message (`createHiddenBashMessage`, `isHiddenBashMessage`)
+- `src/utils/highlightMatch.tsx`: Shared utility: highlight match (`highlightMatch`)
+- `src/utils/hooks.ts`: Execute configured hooks and process their responses
+
+##### src/utils/hooks
+
+- `src/utils/hooks/AsyncHookRegistry.ts`: Hook execution: async hook registry (`registerPendingAsyncHook`, `getPendingAsyncHooks`)
+- `src/utils/hooks/apiQueryHookHelper.ts`: Hook execution: api query hook helper (`createApiQueryHook`, `ApiQueryHookContext`)
+- `src/utils/hooks/classifierContext.ts`: Hook execution: classifier context (`createHookClassifierAnnotation`, `readHookClassifierAnnotation`)
+- `src/utils/hooks/commandProcess.ts`: Hook execution: command process (`HookPreparationTimeoutError`, `powerShellHookArgs`)
+- `src/utils/hooks/commitModelSwitch.ts`: Hook execution: commit model switch (`commitModelSwitch`, `restoreModelSnapshot`)
+- `src/utils/hooks/deferredTool.ts`: Hook execution: deferred tool (`beginDeferredHookBatch`, `deferHookToolCall`)
+- `src/utils/hooks/execAgentHook.ts`: Hook execution: exec agent hook (`execAgentHook`)
+- `src/utils/hooks/execHttpHook.ts`: Hook execution: exec http hook (`execHttpHook`)
+- `src/utils/hooks/execMcpToolHook.ts`: Hook execution: exec mcp tool hook (`execMcpToolHook`, `substituteHookInputPaths`)
+- `src/utils/hooks/execPromptHook.ts`: Hook execution: exec prompt hook (`execPromptHook`)
+- `src/utils/hooks/fileChangedWatcher.ts`: Hook execution: file changed watcher (`setEnvHookNotifier`, `initializeFileChangedWatcher`)
+- `src/utils/hooks/hookEvents.ts`: Hook execution: hook events (`registerHookEventHandler`, `emitHookStarted`)
+- `src/utils/hooks/hookHelpers.ts`: Hook execution: hook helpers (`addArgumentsToPrompt`, `createStructuredOutputTool`)
+- `src/utils/hooks/hookPolicy.ts`: Hook execution: hook policy (`literalHookMatcherParts`, `defaultHookTimeoutMs`)
+- `src/utils/hooks/hooksConfigManager.ts`: Hook execution: hooks config manager (`groupHooksByEventAndMatcher`, `getSortedMatchersForEvent`)
+- `src/utils/hooks/hooksConfigSnapshot.ts`: Hook execution: hooks config snapshot (`shouldAllowManagedHooksOnly`, `shouldDisableAllHooksIncludingManaged`)
+- `src/utils/hooks/hooksSettings.ts`: Hook execution: hooks settings (`hookIdentityKey`, `isHookEqual`)
+- `src/utils/hooks/lifecycleHooks.ts`: Hook execution: lifecycle hooks (`sessionStartResumeMetadata`, `applyHookSessionTitle`)
+- `src/utils/hooks/messageDisplay.ts`: Hook execution: message display (`getMessageDisplayText`, `getStreamDisplayText`)
+- `src/utils/hooks/postSamplingHooks.ts`: Hook execution: post sampling hooks (`registerPostSamplingHook`, `clearPostSamplingHooks`)
+- `src/utils/hooks/registerFrontmatterHooks.ts`: Hook execution: register frontmatter hooks (`registerFrontmatterHooks`)
+- `src/utils/hooks/registerSkillHooks.ts`: Hook execution: register skill hooks (`registerSkillHooks`)
+- `src/utils/hooks/sessionHooks.ts`: Hook execution: session hooks (`addSessionHook`, `addFunctionHook`)
+- `src/utils/hooks/shellResolution.ts`: Hook execution: shell resolution (`getHookGitBashPath`, `getHookPowerShellPath`)
+- `src/utils/hooks/skillImprovement.ts`: Hook execution: skill improvement (`initSkillImprovement`, `applySkillImprovement`)
+- `src/utils/hooks/ssrfGuard.ts`: Hook execution: ssrf guard (`isBlockedAddress`, `ssrfGuardedLookup`)
+- `src/utils/hooks/stopHookState.ts`: Hook execution: stop hook state (`StopHookContinuationGuard`, `stopHookWorkState`)
+- `src/utils/hooks/toolHookMetadata.ts`: Hook execution: tool hook metadata (`toolHookServer`, `stopFailureHookError`)
+- `src/utils/horizontalScroll.ts`: Shared utility: horizontal scroll (`calculateHorizontalScrollWindow`, `HorizontalScrollWindow`)
+- `src/utils/http.ts`: Shared utility: http (`getUserAgent`, `getMCPUserAgent`)
+- `src/utils/hyperlink.ts`: Shared utility: hyperlink (`createHyperlink`, `OSC8_START`)
+- `src/utils/iTermBackup.ts`: Shared utility: i term backup (`markITerm2SetupComplete`, `checkAndRestoreITerm2Backup`)
+- `src/utils/ide.ts`: Shared utility: ide (`isVSCodeIde`, `isJetBrainsIde`)
+- `src/utils/idePathConversion.ts`: Shared utility: ide path conversion (`WindowsToWSLConverter`, `checkWSLDistroMatch`)
+- `src/utils/idleTimeout.ts`: Shared utility: idle timeout (`createIdleTimeoutManager`)
+- `src/utils/imagePaste.ts`: Shared utility: image paste (`hasImageInClipboard`, `getImageFromClipboard`)
+- `src/utils/imageResizer.ts`: Shared utility: image resizer (`ImageResizeError`, `maybeResizeAndDownsampleImageBuffer`)
+- `src/utils/imageStore.ts`: Shared utility: image store (`cacheImagePath`, `storeImage`)
+- `src/utils/imageValidation.ts`: Shared utility: image validation (`ImageSizeError`, `validateImagesForAPI`)
+- `src/utils/immediateCommand.ts`: Shared utility: immediate command (`shouldInferenceConfigCommandBeImmediate`)
+- `src/utils/importCheck.test.ts`: Test import check: flags a name imported from the wrong builtin and suggests the right one
+- `src/utils/importCheck.ts`: Shared utility: import check (`validateBuiltinImports`)
+- `src/utils/inProcessTeammateHelpers.ts`: Shared utility: in process teammate helpers (`findInProcessTeammateTaskId`, `setAwaitingPlanApproval`)
+- `src/utils/ink.ts`: Shared utility: ink (`toInkColor`)
+- `src/utils/installHealth.test.ts`: Test install health: the real check returns a value and never throws
+- `src/utils/installHealth.ts`: Shared utility: install health (`InstallHealth`, `getInstallHealth`)
+- `src/utils/installIntegrity.test.ts`: Test install integrity: updater preflight preserves a healthy Tau launcher
+- `src/utils/installIntegrity.ts`: Shared utility: install integrity (`getRunningPackageRoot`, `packageRootsMatch`)
+- `src/utils/intl.ts`: Shared utility: intl (`getGraphemeSegmenter`, `firstGrapheme`)
+- `src/utils/jetbrains.ts`: Shared utility: jetbrains (`isJetBrainsPluginInstalled`, `isJetBrainsPluginInstalledCached`)
+- `src/utils/json.ts`: Shared utility: json (`stripJsonCodeFence`, `safeParseJSONC`)
+- `src/utils/jsonRead.ts`: Shared utility: json read (`stripBOM`)
+- `src/utils/keyboardShortcuts.ts`: Shared utility: keyboard shortcuts (`isMacosOptionChar`, `MACOS_OPTION_SPECIAL_CHARS`)
+- `src/utils/launchClock.ts`: Shared utility: launch clock (`launchElapsedMs`, `launchOriginEpochMs`)
+- `src/utils/lazySchema.ts`: Shared utility: lazy schema (`lazySchema`)
+- `src/utils/listSessionsImpl.ts`: Shared utility: list sessions impl (`listSessionsImpl`, `parseSessionInfoFromLite`)
+- `src/utils/localInstaller.test.ts`: Test local installer: atomically replaces the exact requested bytes
+- `src/utils/localInstaller.ts`: Shared utility: local installer (`getManagedLocalUpdateLockPath`, `getLocalClaudePath`)
+- `src/utils/localWrapper.ts`: Shared utility: local wrapper (`quotePosixShellArgument`, `buildManagedLocalWrapper`)
+- `src/utils/lockfile.ts`: Shared utility: lockfile (`lockSync`, `lock`)
+- `src/utils/log.ts`: Shared utility: log (`getLogDisplayTitle`, `dateToFilename`)
+- `src/utils/logoV2Utils.ts`: Shared utility: logo V2 utils (`getLayoutMode`, `calculateLayoutDimensions`)
+- `src/utils/mailbox.ts`: Shared utility: mailbox (`Mailbox`, `MessageSource`)
+- `src/utils/managedEnv.ts`: Shared utility: managed env (`applySafeConfigEnvironmentVariables`, `applyConfigEnvironmentVariables`)
+- `src/utils/managedEnvConstants.ts`: Shared utility: managed env constants (`isProviderManagedEnvVar`, `DANGEROUS_SHELL_SETTINGS`)
+- `src/utils/managedLocalUpdateLock.ts`: Shared utility: managed local update lock (`withManagedLocalUpdateLock`, `ManagedLocalInstallStatus`)
+- `src/utils/markdown.ts`: Shared utility: markdown (`applyMarkdown`, `formatToken`)
+- `src/utils/markdownCodePreview.ts`: Shared utility: markdown code preview (`markdownCodePreview`, `CODE_FOLD_LINES`)
+- `src/utils/markdownConfigLoader.ts`: Shared utility: markdown config loader (`extractDescriptionFromMarkdown`, `parseAgentToolsFromFrontmatter`)
+- `src/utils/markdownTableCopy.ts`: Shared utility: markdown table copy (`MarkdownTableCopy`, `createMarkdownTableCopy`)
+- `src/utils/mcp/dateTimeParser.ts`: MCP integration: date time parser (`parseNaturalLanguageDateTime`, `looksLikeISO8601`)
+- `src/utils/mcp/elicitationValidation.ts`: MCP integration: elicitation validation (`isEnumSchema`, `isMultiSelectEnumSchema`)
+- `src/utils/mcpInstructionsDelta.test.ts`: Test mcp instructions delta: announces each connected server with instructions once, by name
+- `src/utils/mcpInstructionsDelta.ts`: Shared utility: mcp instructions delta (`McpInstructionsDelta`, `isMcpInstructionsDeltaEnabled`)
+- `src/utils/mcpOutputStorage.ts`: Shared utility: mcp output storage (`getFormatDescription`, `getLargeOutputInstructions`)
+- `src/utils/mcpValidation.ts`: Shared utility: mcp validation (`getMaxMcpOutputTokens`, `getContentSizeEstimate`)
+- `src/utils/mcpWebSocketTransport.ts`: Shared utility: mcp web socket transport (`WebSocketTransport`)
+- `src/utils/measuredUsage.ts`: Shared utility: measured usage (`measuresUsageLast`)
+- `src/utils/memoize.ts`: Shared utility: memoize (`memoizeWithTTL`, `memoizeWithTTLAsync`)
+- `src/utils/memory/types.ts`: Memory management contracts: types (`MEMORY_TYPE_VALUES`, `MemoryType`)
+- `src/utils/memory/versions.ts`: Memory management: versions (`projectIsInGitRepo`)
+- `src/utils/memoryFileDetection.ts`: Shared utility: memory file detection (`detectSessionFileType`, `detectSessionPatternType`)
+- `src/utils/mermaidCharts.test.ts`: Test mermaid charts: terminal Mermaid charts
+- `src/utils/mermaidCharts.ts`: Shared utility: mermaid charts (`mermaidChartKind`, `mermaidChartColumns`)
+- `src/utils/mermaidDiagram.test.ts`: Test mermaid diagram: isMermaidFence
+- `src/utils/mermaidDiagram.ts`: Shared utility: mermaid diagram (`isMermaidFence`, `getMermaidArt`)
+- `src/utils/mermaidDiagramFeedback.test.ts`: Test mermaid diagram feedback: getUndrawnMermaidReasons
+- `src/utils/mermaidDiagramFeedback.ts`: Shared utility: mermaid diagram feedback (`getUndrawnMermaidReasons`)
+- `src/utils/mermaidDiagramsReminder.test.ts`: Test mermaid diagrams reminder: getMermaidDiagramsChange
+- `src/utils/mermaidDiagramsReminder.ts`: Shared utility: mermaid diagrams reminder (`getAnnouncedMermaidDiagrams`, `getMermaidDiagramsChange`)
+- `src/utils/messageHeader.test.ts`: Test message header: default mode matches upstream (transcript only)
+- `src/utils/messageHeader.ts`: Shared utility: message header (`normalizeMessageHeaderMode`, `shouldShowMessageHeader`)
+- `src/utils/messagePredicates.ts`: Shared utility: message predicates (`isHumanTurn`)
+- `src/utils/messageQueueManager.ts`: Shared utility: message queue manager (`getCommandQueueSnapshot`, `getCommandQueue`)
+- `src/utils/messages.ts`: Create, transform and normalize conversation messages
+- `src/utils/messages/mappers.ts`: Message processing: mappers (`toInternalMessages`, `toSDKCompactMetadata`)
+- `src/utils/messages/systemInit.ts`: Message processing: system init (`sdkCompatToolName`, `buildSystemInitMessage`)
+- `src/utils/midTurnNotifications.test.ts`: Test mid turn notifications behavior
+- `src/utils/midTurnNotifications.ts`: Shared utility: mid turn notifications (`isMidTurnNotification`)
+- `src/utils/modeTheme.ts`: Shared utility: mode theme (`subscribePowerModeTheme`, `initializePowerModeTheme`)
+
+##### src/utils/model
+
+- `src/utils/model/agent.test.ts`: Test agent: Antigravity subagents with no model of their own get the family agent model
+- `src/utils/model/agent.ts`: Model selection: agent (`getDefaultSubagentModel`, `getAgentModel`)
+- `src/utils/model/agentAliasFallback.ts`: Model selection: agent alias fallback (`isOpenAIAgentAliasParent`, `resolveAgentAliasPolicy`)
+- `src/utils/model/aliases.ts`: Model selection: aliases (`isModelAlias`, `isModelFamilyAlias`)
+- `src/utils/model/alibabaCatalog.ts`: Model selection: alibaba catalog (`alibabaBaseUrl`, `alibabaCatalogProviderId`)
+- `src/utils/model/alibabaThinking.ts`: Model selection: alibaba thinking (`alibabaEffortLevelsFor`, `supportsAlibabaEffortSelection`)
+- `src/utils/model/antModels.ts`: Model selection: ant models (`getAntModelOverrideConfig`, `getAntModels`)
+- `src/utils/model/antigravityAgentModel.ts`: Model selection: antigravity agent model (`resolveAntigravityOpus46AgentModel`, `ANTIGRAVITY_OPUS_46_MODEL`)
+- `src/utils/model/antigravityClaudeTiers.test.ts`: Test antigravity claude tiers: the six level ids are the ones the Antigravity catalog lists
+- `src/utils/model/antigravityClaudeTiers.ts`: Model selection: antigravity claude tiers (`antigravityClaudeEffortLabel`, `antigravityClaudeTierModelId`)
+- `src/utils/model/bedrock.ts`: Model selection: bedrock (`findFirstMatch`, `createBedrockRuntimeClient`)
+- `src/utils/model/catalogVision.ts`: Model selection: catalog vision (`catalogImageInput`)
+- `src/utils/model/check1mAccess.ts`: Model selection: check1m access (`checkOpus1mAccess`, `checkSonnet1mAccess`)
+- `src/utils/model/clineModelsDevCatalog.test.ts`: Test cline models dev catalog: only the cline-pass and openrouter blocks are read
+- `src/utils/model/clineModelsDevCatalog.ts`: Model selection: cline models dev catalog (`deriveClineModelsDevRows`, `deriveClineModelsDevCache`)
+- `src/utils/model/clinePassCatalog.ts`: Model selection: cline pass catalog (`isClinePassProvider`, `getClinePassModelDisplayName`)
+- `src/utils/model/clineThinking.ts`: Model selection: cline thinking (`isClineEffort`, `encodeClineEffortVariant`)
+- `src/utils/model/cloudflareThinking.ts`: Model selection: cloudflare thinking (`isCloudflareGlm52EffortModel`, `isCloudflareGptOssEffortModel`)
+- `src/utils/model/commandCodeCatalog.ts`: Model selection: command code catalog (`normalizeCommandCodeKey`, `findCommandCodeCatalogModel`)
+- `src/utils/model/commandCodeRegistry.ts`: Model selection: command code registry (`commandCodeRegistryImageInput`, `commandCodeRegistryContextWindow`)
+- `src/utils/model/commandCodeRegistrySeed.json`: Supply a starting CommandCode model catalog
+- `src/utils/model/commandCodeThinking.ts`: Model selection: command code thinking (`isCommandCodeClaudeModel`, `commandCodeEffortLevelsForModel`)
+- `src/utils/model/compatEffort.ts`: Model selection: compat effort (`CompatEffort`, `compatEffortLevels`)
+- `src/utils/model/configs.ts`: Model selection: configs (`isAgentRouterModelId`, `getProviderTier`)
+- `src/utils/model/contextWindowStore.ts`: Model selection: context window store (`getStoredContextWindow`, `getStoredCatalogAgeMs`)
+- `src/utils/model/contextWindowUpgradeCheck.ts`: Model selection: context window upgrade check (`getUpgradeMessage`)
+- `src/utils/model/contextWindows.test.ts`: Test context windows: GPT-6.1 Sol has its input ceiling before a catalog or picker is loaded
+- `src/utils/model/contextWindows.ts`: Model selection: context windows (`recordProviderModelContextWindows`, `getProviderCatalogContextWindow`)
+- `src/utils/model/copilotAccount.ts`: Model selection: copilot account (`rememberCopilotPickerModels`, `isCopilotFreePlan`)
+- `src/utils/model/deepseekThinking.ts`: Model selection: deepseek thinking (`isDeepSeekV4ThinkingModel`, `deepseekEffortLevelsFor`)
+- `src/utils/model/deprecation.ts`: Model selection: deprecation (`getModelDeprecationWarning`)
+- `src/utils/model/directProviderCatalog.ts`: Model selection: direct provider catalog (`isDirectProvider`, `isDirectThinkingProvider`)
+- `src/utils/model/directProviderSeed.json`: Supply default catalog data for direct model providers
+- `src/utils/model/directProviderThinking.ts`: Model selection: direct provider thinking (`directEffortLevels`, `getDirectEffort`)
+- `src/utils/model/display.test.ts`: Test display: cursor auto display keeps the native label
+- `src/utils/model/display.ts`: Model selection: display (`renderModelLabelForProvider`, `modelDisplayStringForProvider`)
+- `src/utils/model/effortInheritance.ts`: Model selection: effort inheritance (`getInheritedEffort`, `selectInheritedEffort`)
+- `src/utils/model/favoriteModels.test.ts`: Test favorite models: toggling adds then removes the same model
+- `src/utils/model/favoriteModels.ts`: Model selection: favorite models (`favoriteKey`, `getFavoriteModels`)
+- `src/utils/model/fireworksCatalog.ts`: Model selection: fireworks catalog (`qualifyFireworksId`, `getFireworksModelMeta`)
+- `src/utils/model/gatewayListPrices.ts`: Model selection: gateway list prices (`recordClineListPrices`, `recordKiloListPrices`)
+- `src/utils/model/glmThinking.ts`: Model selection: glm thinking (`isGlmThinkingModel`, `getGlmThinking`)
+- `src/utils/model/localModelContext.test.ts`: Test local model context: which models are planned for
+- `src/utils/model/localModelContext.ts`: Model selection: local model context (`localModelContext`, `isOllamaCloudModel`)
+- `src/utils/model/localModelNotices.test.ts`: Test local model notices: local model notices
+- `src/utils/model/localModelNotices.ts`: Model selection: local model notices (`publishLocalModelNotice`, `onLocalModelNotice`)
+- `src/utils/model/localModelPreload.test.ts`: Test local model preload: local model preload
+- `src/utils/model/localModelPreload.ts`: Model selection: local model preload (`isLocalPreloadSource`, `localPreloadEnabled`)
+- `src/utils/model/lxdCatalog.ts`: Model selection: lxd catalog (`isLxdChatRow`, `recordLxdCatalog`)
+- `src/utils/model/lxdThinking.ts`: Model selection: lxd thinking (`lxdEffortLevelsFor`, `supportsLxdEffortSelection`)
+- `src/utils/model/metaCatalog.ts`: Model selection: meta catalog (`normalizeMetaModelId`, `isMuseModelId`)
+- `src/utils/model/metaThinking.ts`: Model selection: meta thinking (`metaEffortLevelsFor`, `supportsMetaEffortSelection`)
+- `src/utils/model/mimoCatalog.ts`: Model selection: mimo catalog (`recordMimoCatalog`, `getMimoModelMeta`)
+- `src/utils/model/mimoThinking.ts`: Model selection: mimo thinking (`mimoEffortLevelsFor`, `supportsMimoEffortSelection`)
+- `src/utils/model/minimaxCatalog.ts`: Model selection: minimax catalog (`filterMiniMaxModelCatalog`, `toMiniMaxModelInfo`)
+- `src/utils/model/mistralAgentModel.ts`: Model selection: mistral agent model (`MISTRAL_AGENT_MODEL`, `resolveMistralAgentModelSpec`)
+- `src/utils/model/mistralCatalog.ts`: Model selection: mistral catalog (`getMistralModelMeta`, `mistralModelInfo`)
+- `src/utils/model/model.ts`: Model selection: model (`getSmallFastModel`, `isNonCustomOpusModel`)
+- `src/utils/model/modelAllowlist.ts`: Model selection: model allowlist (`isModelAllowed`)
+- `src/utils/model/modelCapabilities.ts`: Model selection: model capabilities (`getModelCapability`, `refreshModelCapabilities`)
+- `src/utils/model/modelOptions.test.ts`: Test model options behavior
+- `src/utils/model/modelOptions.ts`: Model selection: model options (`getDefaultOptionForUser`, `getSonnet46_1MOption`)
+- `src/utils/model/modelStrings.ts`: Model selection: model strings (`ModelStrings`, `resolveOverriddenModel`)
+- `src/utils/model/modelSupportOverrides.ts`: Model selection: model support overrides (`ModelCapabilityOverride`, `get3PModelCapabilityOverride`)
+- `src/utils/model/moonshotCatalog.ts`: Model selection: moonshot catalog (`filterMoonshotModelCatalog`, `toMoonshotModelInfo`)
+- `src/utils/model/nim_catalog.ts`: Model selection: nim catalog (`nimVendorSection`, `getNimModelEntry`)
+- `src/utils/model/ollamaBaseUrl.ts`: Model selection: ollama base url (`ollamaServerRoot`, `savedOllamaAddress`)
+- `src/utils/model/ollamaCatalog.test.ts`: Test ollama catalog: models on this machine
+- `src/utils/model/ollamaCatalog.ts`: Model selection: ollama catalog (`OllamaCatalog`, `resetOllamaCatalogForTests`)
+- `src/utils/model/ollamaCloudCatalog.ts`: Model selection: ollama cloud catalog (`ollamaCloudModelName`, `ollamaCloudAlias`)
+- `src/utils/model/openaiGptModels.ts`: Model selection: openai gpt models (`openAICatalogImageInput`, `isConcreteOpenAIGptModelForProvider`)
+- `src/utils/model/openaiReasoning.ts`: Model selection: openai reasoning (`getOpenAIReasoningLevel`, `isReasoningLevelExplicit`)
+- `src/utils/model/opencodeModelsDevCatalog.test.ts`: Test opencode models dev catalog: keeps published efforts in ascending order, known values only
+- `src/utils/model/opencodeModelsDevCatalog.ts`: Model selection: opencode models dev catalog (`deriveOpencodeModelsDevRows`, `deriveOpencodeModelsDevCache`)
+- `src/utils/model/opencodeThinking.ts`: Model selection: opencode thinking (`isOpencodeGlm52`, `usesOpencodeCatalogEfforts`)
+- `src/utils/model/openrouterAliases.ts`: Model selection: openrouter aliases (`resolveOpenRouterVirtualModelId`, `isOpenRouterVirtualModelId`)
+- `src/utils/model/openrouterCatalog.ts`: Model selection: openrouter catalog (`openRouterModelAcceptsImages`, `toOpenRouterModelInfo`)
+- `src/utils/model/openrouterProviders.ts`: Model selection: openrouter providers (`recordOpenRouterProviderDirectory`, `resolveOpenRouterProviderSlug`)
+- `src/utils/model/openrouterReasoningCatalog.ts`: Model selection: openrouter reasoning catalog (`getOpenRouterReasoningMeta`, `openRouterModelReasons`)
+- `src/utils/model/openrouterStrictSchema.test.ts`: Test openrouter strict schema: detects OpenRouter GPT and o-series strict models only
+- `src/utils/model/openrouterStrictSchema.ts`: Model selection: openrouter strict schema (`normalizeOpenRouterGPTToolSchemas`, `isOpenAIStrictOnOpenRouter`)
+- `src/utils/model/openrouterThinking.test.ts`: Test openrouter thinking: derives one row per reasoning-capable model, skipping the rest
+- `src/utils/model/openrouterThinking.ts`: Model selection: openrouter thinking (`openRouterEffortLevelsFor`, `supportsOpenRouterEffortSelection`)
+- `src/utils/model/providerCapabilities.ts`: Model selection: provider capabilities (`providerSupportsAnthropicToolSearch`)
+- `src/utils/model/providerCatalog.ts`: Model selection: provider catalog (`isVoiceConversationProvider`, `getDefaultBrowsableProvider`)
+- `src/utils/model/providerDefaults.test.ts`: Test provider defaults behavior
+- `src/utils/model/providerDisplayNames.ts`: Model selection: provider display names (`getProviderModelDisplayName`)
+- `src/utils/model/providerEffort.ts`: Model selection: provider effort (`usesProviderEffort`, `getProviderEffort`)
+- `src/utils/model/providerNames.test.ts`: Test provider names: canonical ids resolve to themselves
+- `src/utils/model/providerRegistry.ts`: Define supported and selectable provider identifiers
+- `src/utils/model/providers.ts`: Model selection: providers (`isAPIProvider`, `setLaunchProvider`)
+- `src/utils/model/skillModel.ts`: Model selection: skill model (`shouldHonorSkillModelOverride`, `resolveSkillFrontmatterModel`)
+- `src/utils/model/subagentModel.test.ts`: Test subagent model: tiers, inherit and concrete ids are told apart, whatever the case or padding
+- `src/utils/model/subagentModel.ts`: Model selection: subagent model (`isTierModelSpec`, `isInheritModelSpec`)
+- `src/utils/model/subagentModelPick.ts`: Model selection: subagent model pick (`SubagentModelPick`, `resolveSubagentModelPick`)
+- `src/utils/model/validateModel.ts`: Model selection: validate model (`validateModel`)
+- `src/utils/model/xaiCatalog.ts`: Model selection: xai catalog (`normalizeXaiModelId`, `xaiMetaFromApi`)
+- `src/utils/model/xaiThinking.ts`: Model selection: xai thinking (`xaiEffortLevelsFor`, `supportsXaiEffortSelection`)
+- `src/utils/modelCost.ts`: Shared utility: model cost (`pricedModel`, `getOpus46CostTier`)
+- `src/utils/modelPricingCatalog.test.ts`: Test model pricing catalog: prices a dotted provider id against a dashed catalogue id
+- `src/utils/modelPricingCatalog.ts`: Shared utility: model pricing catalog (`isModelPricingDisabled`, `readTiers`)
+- `src/utils/modifiers.ts`: Shared utility: modifiers (`prewarmModifiers`, `isModifierPressed`)
+- `src/utils/mtls.ts`: Shared utility: mtls (`getWebSocketTLSOptions`, `getTLSFetchOptions`)
+- `src/utils/nativeInstaller/download.ts`: Native installation: download (`getLatestVersionFromArtifactory`, `getLatestVersionFromBinaryRepo`)
+- `src/utils/nativeInstaller/index.ts`: Native installation: native installer (`checkInstall`, `cleanupNpmInstallations`)
+- `src/utils/nativeInstaller/installer.ts`: Native installation: installer (`getPlatform`, `getBinaryName`)
+- `src/utils/nativeInstaller/packageManagers.ts`: Native installation: package managers (`detectMise`, `detectAsdf`)
+- `src/utils/nativeInstaller/pidLock.ts`: Native installation: pid lock (`isPidBasedLockingEnabled`, `isProcessRunning`)
+- `src/utils/nativeRendering.test.ts`: Test native rendering: native syntax highlighting
+- `src/utils/nativeRendering.ts`: Shared utility: native rendering (`trimRenderedLine`, `getNativeHighlightStyle`)
+- `src/utils/nativeTauTools.ts`: Locate and invoke the native helper executable
+- `src/utils/notebook.test.ts`: Test notebook: parseCellId accepts notebook Read cell IDs
+- `src/utils/notebook.ts`: Shared utility: notebook (`notebookCellsAsText`, `readNotebook`)
+- `src/utils/notebookCellId.ts`: Shared utility: notebook cell id (`parseCellId`, `notebookCellDisplayId`)
+- `src/utils/objectGroupBy.ts`: Shared utility: object group by (`objectGroupBy`)
+- `src/utils/observableInput.test.ts`: Test observable input: a backfilled message call goes back to exactly what the model wrote
+- `src/utils/observableInput.ts`: Shared utility: observable input (`stripObservableBackfill`)
+- `src/utils/officeDocs.ts`: Shared utility: office docs (`isFirecrawlOfficeExtension`, `officeParseDisabledMessage`)
+- `src/utils/opencodeAuth.ts`: Shared utility: opencode auth (`loadOpenCodeApiKeyFromAuthFile`)
+- `src/utils/outputDistill.test.ts`: Test output distill: short output returns null
+- `src/utils/outputDistill.ts`: Shared utility: output distill (`isOutputDistillEnabled`, `distillCommandOutput`)
+- `src/utils/pasteStore.ts`: Shared utility: paste store (`hashPastedText`, `storePastedText`)
+- `src/utils/pastedPromptDisplay.test.ts`: Test pasted prompt display: getPastedPromptDisplay
+- `src/utils/pastedPromptDisplay.ts`: Shared utility: pasted prompt display (`getPastedPromptDisplay`, `getFoldedCommandArgs`)
+- `src/utils/path.test.ts`: Test path: keeps normal absolute and relative path behavior
+- `src/utils/path.ts`: Shared utility: path (`expandPath`, `toRelativePath`)
+- `src/utils/pdf.test.ts`: Test pdf: a version banner proves the tool ran (Poppler and Xpdf)
+- `src/utils/pdf.ts`: Shared utility: pdf (`readPDF`, `getPDFPageCount`)
+- `src/utils/pdfUtils.ts`: Shared utility: pdf utils (`parsePDFPageRange`, `isPDFSupported`)
+- `src/utils/peerAddress.ts`: Shared utility: peer address (`parseAddress`)
+
+##### src/utils/permissions
+
+- `src/utils/permissions/PermissionMode.ts`: Permission policy: permission mode (`isExternalPermissionMode`, `toExternalPermissionMode`)
+- `src/utils/permissions/PermissionPromptToolResultSchema.ts`: Permission policy: permission prompt tool result schema (`permissionPromptToolResultToPermissionDecision`)
+- `src/utils/permissions/PermissionResult.ts`: Permission policy: permission result (`getRuleBehaviorDescription`, `PermissionResult`)
+- `src/utils/permissions/PermissionRule.ts`: Permission policy: permission rule (`PermissionRule`, `permissionBehaviorSchema`)
+- `src/utils/permissions/PermissionUpdate.ts`: Permission policy: permission update (`extractRules`, `hasRules`)
+- `src/utils/permissions/PermissionUpdateSchema.ts`: Permission policy: permission update schema (`permissionUpdateSchema`, `permissionUpdateDestinationSchema`)
+- `src/utils/permissions/autoModeState.ts`: Permission policy: auto mode state (`setAutoModeActive`, `isAutoModeActive`)
+- `src/utils/permissions/bashClassifier.ts`: Permission policy: bash classifier (`extractPromptDescription`, `createPromptRuleContent`)
+- `src/utils/permissions/bypassPermissionsKillswitch.ts`: Permission policy: bypass permissions killswitch (`checkAndDisableBypassPermissionsIfNeeded`, `resetBypassPermissionsCheck`)
+- `src/utils/permissions/bypassPermissionsMode.ts`: Permission policy: bypass permissions mode (`createBypassPermissionsContext`, `recheckQueuedToolPermissions`)
+- `src/utils/permissions/classifierDecision.ts`: Permission policy: classifier decision (`isAutoModeAllowlistedTool`)
+- `src/utils/permissions/classifierShared.ts`: Permission policy: classifier shared (`extractToolUseBlock`, `parseClassifierResponse`)
+- `src/utils/permissions/dangerousPatterns.ts`: Permission policy: dangerous patterns (`CROSS_PLATFORM_CODE_EXEC`, `DANGEROUS_BASH_PATTERNS`)
+- `src/utils/permissions/denialTracking.ts`: Permission policy: denial tracking (`createDenialTrackingState`, `recordDenial`)
+- `src/utils/permissions/filesystem.ts`: Permission policy: filesystem (`normalizeCaseForComparison`, `getClaudeSkillScope`)
+- `src/utils/permissions/getNextPermissionMode.ts`: Permission policy: get next permission mode (`getNextPermissionMode`, `cyclePermissionMode`)
+- `src/utils/permissions/pathValidation.ts`: Permission policy: path validation (`formatDirectoryList`, `getGlobBaseDirectory`)
+- `src/utils/permissions/permissionExplainer.ts`: Permission policy: permission explainer (`isPermissionExplainerEnabled`, `generatePermissionExplanation`)
+- `src/utils/permissions/permissionRuleParser.ts`: Permission policy: permission rule parser (`normalizeLegacyToolName`, `getLegacyToolNames`)
+- `src/utils/permissions/permissionSetup.ts`: Permission policy: permission setup (`isDangerousBashPermission`, `isDangerousPowerShellPermission`)
+- `src/utils/permissions/permissions.ts`: Evaluate tool permission rules and decisions
+- `src/utils/permissions/permissionsLoader.ts`: Permission policy: permissions loader (`shouldAllowManagedPermissionRulesOnly`, `shouldShowAlwaysAllowOptions`)
+- `src/utils/permissions/readDenyGlobs.ts`: Permission policy: read deny globs (`readDenyExclusionGlobs`)
+- `src/utils/permissions/shadowedRuleDetection.ts`: Permission policy: shadowed rule detection (`isSharedSettingSource`, `detectUnreachableRules`)
+- `src/utils/permissions/shellRuleMatching.ts`: Permission policy: shell rule matching (`permissionRuleExtractPrefix`, `hasWildcards`)
+- `src/utils/permissions/yoloClassifier.ts`: Permission policy: yolo classifier (`getDefaultExternalAutoModeRules`, `buildDefaultExternalSystemPrompt`)
+- `src/utils/placeholderArguments.test.ts`: Test placeholder arguments: placeholder and empty value sets
+- `src/utils/placeholderArguments.ts`: Shared utility: placeholder arguments (`isPlaceholderValue`, `isEmptyArgumentValue`)
+- `src/utils/planApprovalNaming.ts`: Shared utility: plan approval naming (`cancelPlanApprovalNaming`, `cancelStalePlanApprovalNaming`)
+- `src/utils/planFileStorage.ts`: Shared utility: plan file storage (`setPlanFileLockReporter`, `PlanFileOwnershipError`)
+- `src/utils/planModeV2.ts`: Shared utility: plan mode V2 (`getPlanModeV2AgentCount`, `getPlanModeV2ExploreAgentCount`)
+- `src/utils/plans.ts`: Shared utility: plans (`getPlanSlug`, `setPlanSlug`)
+- `src/utils/platform.ts`: Shared utility: platform (`Platform`, `detectVcs`)
+
+##### src/utils/plugins
+
+- `src/utils/plugins/addDirPluginSettings.ts`: Plugin runtime: add dir plugin settings (`getAddDirEnabledPlugins`, `getAddDirExtraMarketplaces`)
+- `src/utils/plugins/archiveSource.ts`: Plugin runtime: archive source (`isArchiveSource`, `isCatalogSettableHeader`)
+- `src/utils/plugins/cacheUtils.ts`: Plugin runtime: cache utils (`clearAllPluginCaches`, `clearAllCaches`)
+- `src/utils/plugins/commandConsent.ts`: Plugin runtime: command consent (`getDeclaredCommand`, `declaredCommandSha256`)
+- `src/utils/plugins/commandSource.ts`: Plugin runtime: command source (`isCommandSource`, `isLinkModeCommandSource`)
+- `src/utils/plugins/commandSourceRefresh.ts`: Plugin runtime: command source refresh (`rerunCommandSourcePlugins`)
+- `src/utils/plugins/dependencyResolver.ts`: Plugin runtime: dependency resolver (`isUnlistedPlugin`, `qualifyDependency`)
+- `src/utils/plugins/dependencyVersions.ts`: Plugin runtime: dependency versions (`addDependencyRequirements`, `dependencyRequirementsKey`)
+- `src/utils/plugins/details.ts`: Plugin runtime: details (`getPluginDetails`)
+- `src/utils/plugins/fetchTelemetry.ts`: Plugin runtime: fetch telemetry (`logPluginFetch`, `classifyFetchError`)
+- `src/utils/plugins/gitAvailability.ts`: Plugin runtime: git availability (`markGitUnavailable`, `clearGitAvailabilityCache`)
+- `src/utils/plugins/headlessPluginInstall.ts`: Plugin runtime: headless plugin install (`installPluginsForHeadless`)
+- `src/utils/plugins/hintRecommendation.ts`: Plugin runtime: hint recommendation (`maybeRecordPluginHint`, `resolvePluginHint`)
+- `src/utils/plugins/hookCompatibility.ts`: Plugin runtime: hook compatibility (`preparePluginManifest`, `preparePluginManifestHooks`)
+- `src/utils/plugins/hookOwnership.ts`: Plugin runtime: hook ownership (`assignPluginHookOwners`)
+- `src/utils/plugins/installCounts.ts`: Plugin runtime: install counts (`getInstallCounts`, `formatInstallCount`)
+- `src/utils/plugins/installMarketplace.ts`: Plugin runtime: install marketplace (`resolveInstallMarketplace`, `addInstallMarketplace`)
+- `src/utils/plugins/installedPluginsManager.ts`: Plugin runtime: installed plugins manager (`getInstalledPluginsFilePath`, `getInstalledPluginsV2FilePath`)
+- `src/utils/plugins/loadPluginAgents.ts`: Plugin runtime: load plugin agents (`loadPluginAgents`, `clearPluginAgentCache`)
+- `src/utils/plugins/loadPluginCommands.ts`: Plugin runtime: load plugin commands (`clearPluginCommandCache`, `getPluginSkillInventory`)
+- `src/utils/plugins/loadPluginHooks.ts`: Plugin runtime: load plugin hooks (`loadPluginHooks`, `clearPluginHookCache`)
+- `src/utils/plugins/loadPluginOutputStyles.ts`: Plugin runtime: load plugin output styles (`loadPluginOutputStyles`, `clearPluginOutputStyleCache`)
+- `src/utils/plugins/lspPluginIntegration.ts`: Plugin runtime: lsp plugin integration (`loadPluginLspServers`, `resolvePluginLspEnvironment`)
+- `src/utils/plugins/lspRecommendation.ts`: Plugin runtime: lsp recommendation (`decideRustLspRecommendation`, `getMatchingLspPlugins`)
+- `src/utils/plugins/managedPlugins.ts`: Plugin runtime: managed plugins (`getManagedPluginNames`)
+- `src/utils/plugins/marketplaceCatalog.ts`: Plugin runtime: marketplace catalog (`parseMarketplaceCatalog`, `getCatalogEntryNames`)
+- `src/utils/plugins/marketplaceDownload.ts`: Plugin runtime: marketplace download (`isBlockedMarketplaceRedirectHost`, `downloadMarketplaceJson`)
+- `src/utils/plugins/marketplaceHeaders.ts`: Plugin runtime: marketplace headers (`runHeadersHelper`, `getMarketplaceRequestHeaders`)
+- `src/utils/plugins/marketplaceHelpers.ts`: Plugin runtime: marketplace helpers (`formatFailureDetails`, `getMarketplaceSourceDisplay`)
+- `src/utils/plugins/marketplaceManager.ts`: Plugin runtime: marketplace manager (`getMarketplacesCacheDir`, `clearMarketplacesCache`)
+- `src/utils/plugins/mcpPluginIntegration.ts`: Plugin runtime: mcp plugin integration (`getPluginMcpLoadErrors`, `loadPluginMcpServers`)
+- `src/utils/plugins/mcpbHandler.ts`: Plugin runtime: mcpb handler (`isOfferedValue`, `isMcpbSource`)
+- `src/utils/plugins/mcpbRuntime.ts`: Plugin runtime: mcpb runtime (`McpbRuntimeError`, `resolveMcpbLaunch`)
+- `src/utils/plugins/mods/actionsApi.ts`: Plugin runtime: actions api (`startModSpawn`, `readModSpawn`)
+- `src/utils/plugins/mods/audioApi.ts`: Plugin runtime: audio api (`playModClip`, `speakModText`)
+- `src/utils/plugins/mods/classic.ts`: Plugin runtime: classic (`validateModResult`, `classicModInput`)
+- `src/utils/plugins/mods/clientHost.ts`: Plugin runtime: client host (`setModClientEvents`, `mountModClient`)
+- `src/utils/plugins/mods/clientRealm.ts`: Plugin runtime: client realm (`ModClientRealm`, `ModClientReply`)
+- `src/utils/plugins/mods/compactApi.ts`: Plugin runtime: compact api (`compactModSession`, `runCompactTransaction`)
+- `src/utils/plugins/mods/compactMessages.ts`: Plugin runtime: compact messages (`compactFallbackText`, `CompactMessageHandles`)
+- `src/utils/plugins/mods/compileCache.ts`: Plugin runtime: compile cache (`loadCompiledMod`)
+- `src/utils/plugins/mods/compiler.ts`: Plugin runtime: compiler (`compileMod`, `CompiledMod`)
+- `src/utils/plugins/mods/configApi.ts`: Plugin runtime: config api (`listConfigRows`, `setConfigRow`)
+- `src/utils/plugins/mods/configChange.ts`: Plugin runtime: config change (`writeConfigRow`)
+- `src/utils/plugins/mods/contracts.ts`: Plugin runtime: contracts (`modStateAddress`, `modUnservedCalls`)
+- `src/utils/plugins/mods/heldAnswers.test.ts`: Test held answers: what mods answered about a prompt
+- `src/utils/plugins/mods/heldAnswers.ts`: Plugin runtime: held answers (`holdPromptAnswer`, `setToolDescriber`)
+- `src/utils/plugins/mods/host.ts`: Plugin runtime: host (`killModProcessTree`, `modProcessCommand`)
+- `src/utils/plugins/mods/issues.ts`: Plugin runtime: issues (`getModFailures`, `getModNotes`)
+- `src/utils/plugins/mods/lifecycle.ts`: Plugin runtime: lifecycle (`createModNoticeMessage`, `submittedPromptText`)
+- `src/utils/plugins/mods/manager.ts`: Plugin runtime: manager (`hasModEvent`, `logModCompactionFallback`)
+- `src/utils/plugins/mods/mcpApi.ts`: Plugin runtime: mcp api (`mcpApiInput`, `runModMcpAPI`)
+- `src/utils/plugins/mods/modFiles.ts`: Plugin runtime: mod files (`resolveModFile`, `resolveNamedFile`)
+- `src/utils/plugins/mods/modLoad.ts`: Plugin runtime: mod load (`trackModLoad`, `areModsLoading`)
+- `src/utils/plugins/mods/modelApi.ts`: Plugin runtime: model api (`modelComplete`, `modelClassify`)
+- `src/utils/plugins/mods/permissions.ts`: Plugin runtime: permissions (`queryModToolPermission`, `resolveModToolPermissionDecision`)
+- `src/utils/plugins/mods/promptBox.test.ts`: Test prompt box: are named as Claude Code names them
+- `src/utils/plugins/mods/promptBox.ts`: Plugin runtime: prompt box (`PromptBox`, `promptKeyOf`)
+- `src/utils/plugins/mods/promptCompose.ts`: Plugin runtime: prompt compose (`composeWithMods`, `ModComposeContext`)
+- `src/utils/plugins/mods/promptQueue.ts`: Plugin runtime: prompt queue (`enqueueModPrompt`, `getQueuedModPrompt`)
+- `src/utils/plugins/mods/realmPrelude.ts`: Plugin runtime: realm prelude (`MOD_REALM_PRELUDE`)
+- `src/utils/plugins/mods/roster.ts`: Plugin runtime: roster (`sessionSurfaces`, `clientJoined`)
+- `src/utils/plugins/mods/rowAppend.test.ts`: Test row append: a reply row as a session.append hook rewrote it
+- `src/utils/plugins/mods/rowAppend.ts`: Plugin runtime: row append (`rewrittenBlocks`, `keepResponseRow`)
+- `src/utils/plugins/mods/runtime.ts`: Plugin runtime: runtime (`ModRuntime`, `ModRecord`)
+- `src/utils/plugins/mods/sessionApi.ts`: Plugin runtime: session api (`readSessionRepo`, `readSessionUsage`)
+- `src/utils/plugins/mods/sessionMessages.ts`: Plugin runtime: session messages (`countModSessionTurns`, `projectModSessionMessages`)
+- `src/utils/plugins/mods/sessionState.ts`: Plugin runtime: session state (`runWhenModTurnIdle`, `preserveModCompactionScrollback`)
+- `src/utils/plugins/mods/skillPrompt.ts`: Plugin runtime: skill prompt (`applySkillPromptMods`, `expandSkillPrompt`)
+- `src/utils/plugins/mods/stateApi.ts`: Plugin runtime: state api (`readModState`, `peekModState`)
+- `src/utils/plugins/mods/themeApi.ts`: Plugin runtime: theme api (`setModTheme`, `clearModTheme`)
+- `src/utils/plugins/mods/toolApi.ts`: Plugin runtime: tool api (`runModToolAPI`)
+- `src/utils/plugins/mods/toolBridge.ts`: Plugin runtime: tool bridge (`runModToolCall`)
+- `src/utils/plugins/mods/toolContext.ts`: Plugin runtime: tool context (`getModToolContext`, `exitModToolContext`)
+- `src/utils/plugins/mods/tools.ts`: Plugin runtime: tools (`invalidateModToolMetadata`, `isModTool`)
+- `src/utils/plugins/mods/turnStep.ts`: Plugin runtime: turn step (`streamModTurnStep`)
+- `src/utils/plugins/mods/turnText.ts`: Plugin runtime: turn text (`noteModTurnText`, `noteModAgentTurnText`)
+- `src/utils/plugins/mods/uiState.ts`: Plugin runtime: ui state (`subscribeModUi`, `getModUiVersion`)
+- `src/utils/plugins/mods/worker.ts`: Plugin runtime: worker (`MOD_WORKER_SOURCE`)
+- `src/utils/plugins/officialMarketplace.ts`: Plugin runtime: official marketplace (`OFFICIAL_MARKETPLACE_SOURCE`, `OFFICIAL_MARKETPLACE_NAME`)
+- `src/utils/plugins/officialMarketplaceGcs.ts`: Plugin runtime: official marketplace gcs (`fetchOfficialMarketplaceFromGcs`, `classifyGcsError`)
+- `src/utils/plugins/officialMarketplaceStartupCheck.ts`: Plugin runtime: official marketplace startup check (`isOfficialMarketplaceAutoInstallDisabled`, `checkAndInstallOfficialMarketplace`)
+- `src/utils/plugins/orphanedPluginFilter.ts`: Plugin runtime: orphaned plugin filter (`getGlobExclusionsForPluginCache`, `clearPluginCacheExclusions`)
+- `src/utils/plugins/parseMarketplaceInput.ts`: Plugin runtime: parse marketplace input (`parseMarketplaceInput`)
+- `src/utils/plugins/performStartupChecks.tsx`: Plugin runtime: perform startup checks (`performStartupChecks`)
+- `src/utils/plugins/pluginAutoupdate.ts`: Plugin runtime: plugin autoupdate (`onPluginsAutoUpdated`, `notifyPluginsUpdated`)
+- `src/utils/plugins/pluginBlocklist.ts`: Plugin runtime: plugin blocklist (`detectDelistedPlugins`, `detectAndUninstallDelistedPlugins`)
+- `src/utils/plugins/pluginDirectories.ts`: Plugin runtime: plugin directories (`getPluginsDirectory`, `getPluginSeedDirs`)
+- `src/utils/plugins/pluginFiles.ts`: Plugin runtime: plugin files (`isWithinDirectory`, `copyDir`)
+- `src/utils/plugins/pluginFlagging.ts`: Plugin runtime: plugin flagging (`loadFlaggedPlugins`, `getFlaggedPlugins`)
+- `src/utils/plugins/pluginIdentifier.ts`: Plugin runtime: plugin identifier (`parsePluginIdentifier`, `buildPluginId`)
+- `src/utils/plugins/pluginInstallationHelpers.ts`: Plugin runtime: plugin installation helpers (`getCurrentTimestamp`, `validatePathWithinBase`)
+- `src/utils/plugins/pluginLoader.ts`: Plugin runtime: plugin loader (`getPluginCachePath`, `getVersionedCachePathIn`)
+- `src/utils/plugins/pluginOptionsStorage.ts`: Plugin runtime: plugin options storage (`getPluginStorageId`, `clearPluginOptionsCache`)
+- `src/utils/plugins/pluginPolicy.ts`: Plugin runtime: plugin policy (`isPluginBlockedByPolicy`)
+- `src/utils/plugins/pluginRenameMigration.ts`: Plugin runtime: plugin rename migration (`PluginRenameMigration`, `applyPluginRenameMigrations`)
+- `src/utils/plugins/pluginStartupCheck.ts`: Plugin runtime: plugin startup check (`checkEnabledPlugins`, `getPluginEditableScopes`)
+- `src/utils/plugins/pluginVersioning.ts`: Plugin runtime: plugin versioning (`calculatePluginVersion`, `getGitCommitSha`)
+- `src/utils/plugins/reconciler.ts`: Plugin runtime: reconciler (`diffMarketplaces`, `reconcileMarketplaces`)
+- `src/utils/plugins/refresh.ts`: Plugin runtime: refresh (`refreshActivePlugins`, `RefreshActivePluginsResult`)
+- `src/utils/plugins/scaffold.ts`: Plugin runtime: scaffold (`scaffoldPlugin`, `ScaffoldPluginOptions`)
+- `src/utils/plugins/schemas.ts`: Plugin runtime: schemas (`isReservedMarketplaceName`, `isMarketplaceAutoUpdate`)
+- `src/utils/plugins/sessionArchives.ts`: Plugin runtime: session archives (`clearSessionPluginDownloads`, `cleanupSessionPluginArchives`)
+- `src/utils/plugins/sessionPaths.ts`: Plugin runtime: session paths (`setSessionPluginUrls`, `getSessionPluginUrls`)
+- `src/utils/plugins/skillsDirectory.ts`: Plugin runtime: skills directory (`areSkillsDirectoryPluginsAllowed`, `discoverSkillsDirectoryPlugins`)
+- `src/utils/plugins/usage.ts`: Plugin runtime: usage (`recordPluginUse`, `getPluginLastUsed`)
+- `src/utils/plugins/validatePlugin.ts`: Plugin runtime: validate plugin (`validatePluginManifest`, `validateMarketplaceManifest`)
+- `src/utils/plugins/walkPluginMarkdown.ts`: Plugin runtime: walk plugin markdown (`walkPluginMarkdown`)
+- `src/utils/plugins/zipCache.ts`: Plugin runtime: zip cache (`isPluginZipCacheEnabled`, `getPluginZipCachePath`)
+- `src/utils/plugins/zipCacheAdapters.ts`: Plugin runtime: zip cache adapters (`readZipCacheKnownMarketplaces`, `writeZipCacheKnownMarketplaces`)
+- `src/utils/powerMode.test.ts`: Test power mode: normalizes names and aliases
+- `src/utils/powerMode.ts`: Shared utility: power mode (`PowerMode`, `isNormalToolingMode`)
+- `src/utils/powershell/dangerousCmdlets.ts`: PowerShell integration: dangerous cmdlets (`FILEPATH_EXECUTION_CMDLETS`, `DANGEROUS_SCRIPT_BLOCK_CMDLETS`)
+- `src/utils/powershell/parser.ts`: PowerShell integration: parser (`mapStatementType`, `mapElementType`)
+- `src/utils/powershell/staticPrefix.ts`: PowerShell integration: static prefix (`getCommandPrefixStatic`, `getCompoundCommandPrefixesStatic`)
+- `src/utils/prebuiltToolToggles.test.ts`: Test prebuilt tool toggles: normalizes ids, casing, unknown values, and duplicates
+- `src/utils/prebuiltToolToggles.ts`: Shared utility: prebuilt tool toggles (`normalizeDisabledPrebuiltToolIds`, `getDisabledPrebuiltToolIds`)
+- `src/utils/preflightChecks.tsx`: Shared utility: preflight checks (`PreflightStep`, `PreflightCheckResult`)
+- `src/utils/privacyLevel.ts`: Shared utility: privacy level (`getPrivacyLevel`, `isEssentialTrafficOnly`)
+- `src/utils/process.ts`: Shared utility: process (`registerProcessOutputErrorHandlers`, `writeToStdout`)
+- `src/utils/processTree.test.ts`: Test process tree: Windows spawns System32 taskkill.exe by absolute path, without a shell
+- `src/utils/processTree.ts`: Shared utility: process tree (`killProcessTree`)
+- `src/utils/processUserInput/processBashCommand.tsx`: User input processing: process bash command (`processBashCommand`)
+- `src/utils/processUserInput/processSlashCommand.tsx`: User input processing: process slash command (`processSlashCommand`, `looksLikeCommand`)
+- `src/utils/processUserInput/processTextPrompt.ts`: User input processing: process text prompt (`processTextPrompt`)
+- `src/utils/processUserInput/processUserInput.ts`: User input processing: process user input (`processUserInput`, `ProcessUserInputContext`)
+- `src/utils/profilerBase.ts`: Shared utility: profiler base (`getPerformance`, `formatMs`)
+- `src/utils/projectFiles.ts`: Shared utility: project files (`listProjectFiles`, `byDepth`)
+- `src/utils/promptCategory.ts`: Shared utility: prompt category (`getQuerySourceForAgent`, `getQuerySourceForREPL`)
+- `src/utils/promptEditor.ts`: Shared utility: prompt editor (`editFileInEditor`, `editFileInEditorAsync`)
+- `src/utils/promptShellExecution.ts`: Shared utility: prompt shell execution (`executeShellCommandsInPrompt`)
+- `src/utils/proxy.ts`: Shared utility: proxy (`disableKeepAlive`, `getAddressFamily`)
+- `src/utils/pythonDocs.ts`: Shared utility: python docs (`hasPythonDocReader`, `runPythonDocReader`)
+- `src/utils/pythonDocsSource.ts`: Shared utility: python docs source (`PYTHON_DOCS_SOURCE`)
+- `src/utils/pythonEnv.test.ts`: Test python env: a probe line becomes an environment and module facts
+- `src/utils/pythonEnv.ts`: Shared utility: python env (`PythonEnv`, `interpreterInPrefix`)
+- `src/utils/pythonModuleHelp.test.ts`: Test python module help: the module from a traceback, the last one when several
+- `src/utils/pythonModuleHelp.ts`: Shared utility: python module help (`missingPythonModule`, `interpreterInCommand`)
+- `src/utils/queryContext.ts`: Shared utility: query context (`fetchSystemPromptParts`, `buildSideQuestionFallbackParams`)
+- `src/utils/queryExcerpt.test.ts`: Test query excerpt: drops function words and stems the rest
+- `src/utils/queryExcerpt.ts`: Shared utility: query excerpt (`extractQueryTerms`, `extractPromptTerms`)
+- `src/utils/queryHelpers.ts`: Shared utility: query helpers (`isResultSuccessful`, `normalizeMessage`)
+- `src/utils/queryProfiler.ts`: Shared utility: query profiler (`startQueryProfile`, `queryCheckpoint`)
+- `src/utils/queueProcessor.ts`: Shared utility: queue processor (`processQueueIfReady`, `hasQueuedCommands`)
+- `src/utils/readEditContext.ts`: Shared utility: read edit context (`readEditContext`, `openForScan`)
+- `src/utils/readFileInRange.ts`: Shared utility: read file in range (`readFileInRange`, `FileTooLargeError`)
+- `src/utils/readHistory.test.ts`: Test read history: asks for a Read when nobody read the file
+- `src/utils/readHistory.ts`: Shared utility: read history (`recordFileRead`, `resetReadHistory`)
+- `src/utils/releaseChannel.test.ts`: Test release channel: no npm tag resolves to "stable"
+- `src/utils/releaseNotes.ts`: Shared utility: release notes (`migrateChangelogFromConfig`, `fetchAndStoreChangelog`)
+- `src/utils/renderOptions.ts`: Shared utility: render options (`getBaseRenderOptions`)
+- `src/utils/ripgrep.ts`: Shared utility: ripgrep (`ripGrep`, `ripgrepCommand`)
+- `src/utils/ripgrepBinary.test.ts`: Test ripgrep binary: rejects a missing vendored binary without spawning it
+- `src/utils/ripgrepBinary.ts`: Shared utility: ripgrep binary (`parseRipgrepMajorVersion`, `isUsableRipgrep`)
+- `src/utils/safetest/e2bSecurity.ts`: safetest: e2b security (`saveE2BSecurityCredential`, `saveE2BSecurityApiKey`)
+- `src/utils/safetest/safetest.ts`: safetest: safetest (`runSafetestFromArgs`, `SafetestCommandResult`)
+- `src/utils/sandbox/sandbox-adapter.ts`: Execution sandbox: sandbox adapter (`resolvePathPatternForSandbox`, `resolveSandboxFilesystemPath`)
+- `src/utils/sandbox/sandbox-ui-utils.ts`: Execution sandbox: sandbox ui utils (`removeSandboxViolationTags`)
+- `src/utils/sanitization.ts`: Shared utility: sanitization (`partiallySanitizeUnicode`, `recursivelySanitizeUnicode`)
+- `src/utils/screenshotClipboard.ts`: Shared utility: screenshot clipboard (`copyAnsiToClipboard`)
+- `src/utils/sdkEventQueue.ts`: Shared utility: sdk event queue (`enqueueSdkEvent`, `drainSdkEvents`)
+- `src/utils/searchGlobs.ts`: Shared utility: search globs (`vcsExclusionArgs`, `escapeGlobLiteral`)
+- `src/utils/secureStorage/fallbackStorage.ts`: Credential storage: fallback storage (`createFallbackStorage`)
+- `src/utils/secureStorage/index.ts`: Credential storage: secure storage (`getSecureStorage`)
+- `src/utils/secureStorage/keychainPrefetch.ts`: Credential storage: keychain prefetch (`startKeychainPrefetch`, `ensureKeychainPrefetchCompleted`)
+- `src/utils/secureStorage/macOsKeychainHelpers.ts`: Credential storage: mac os keychain helpers (`getMacOsKeychainStorageServiceName`, `getUsername`)
+- `src/utils/secureStorage/macOsKeychainStorage.ts`: Credential storage: mac os keychain storage (`macOsKeychainStorage`, `isMacOsKeychainLocked`)
+- `src/utils/secureStorage/plainTextStorage.ts`: Credential storage: plain text storage (`plainTextStorage`)
+- `src/utils/semanticBoolean.ts`: Shared utility: semantic boolean (`semanticBoolean`)
+- `src/utils/semanticNumber.ts`: Shared utility: semantic number (`semanticNumber`)
+- `src/utils/semver.ts`: Shared utility: semver (`satisfies`, `gte`)
+- `src/utils/sequential.ts`: Shared utility: sequential (`sequential`)
+- `src/utils/sessionActivity.ts`: Shared utility: session activity (`registerSessionActivityCallback`, `unregisterSessionActivityCallback`)
+- `src/utils/sessionContextUsage.ts`: Shared utility: session context usage (`SessionContextUsage`, `getSessionContextUsage`)
+- `src/utils/sessionEnvVars.ts`: Shared utility: session env vars (`getSessionEnvVars`, `setSessionEnvVar`)
+- `src/utils/sessionEnvironment.ts`: Shared utility: session environment (`getSessionEnvDirPath`, `getHookEnvFilePath`)
+- `src/utils/sessionFileAccessHooks.ts`: Shared utility: session file access hooks (`isMemoryFileAccess`, `registerSessionFileAccessHooks`)
+- `src/utils/sessionIngressAuth.ts`: Shared utility: session ingress auth (`getSessionIngressAuthToken`, `getSessionIngressAuthHeaders`)
+- `src/utils/sessionRestore.ts`: Shared utility: session restore (`restoreSessionStateFromLog`, `computeRestoredAttributionState`)
+- `src/utils/sessionStart.ts`: Shared utility: session start (`takeInitialUserMessage`, `processSessionStartHooks`)
+- `src/utils/sessionState.ts`: Shared utility: session state (`SessionState`, `setSessionStateChangedListener`)
+- `src/utils/sessionStorage.ts`: Record transcript chains, locate session files and load history
+- `src/utils/sessionStoragePortable.ts`: Shared utility: session storage portable (`validateUuid`, `unescapeJsonString`)
+- `src/utils/sessionTitle.ts`: Shared utility: session title (`extractConversationText`, `generateSessionTitle`)
+- `src/utils/sessionTree.ts`: Shared utility: session tree (`buildSessionForest`, `flattenForest`)
+- `src/utils/sessionUrl.ts`: Shared utility: session url (`parseSessionIdentifier`, `ParsedSessionUrl`)
+- `src/utils/set.ts`: Shared utility: set (`difference`, `intersects`)
+
+##### src/utils/settings
+
+- `src/utils/settings/allErrors.ts`: Settings: all errors (`getSettingsWithAllErrors`)
+- `src/utils/settings/applySettingsChange.ts`: Settings: apply settings change (`applySettingsChange`)
+- `src/utils/settings/changeDetector.ts`: Settings: change detector (`initialize`, `dispose`)
+- `src/utils/settings/constants.ts`: Settings: constants (`getSettingSourceName`, `getSourceDisplayName`)
+- `src/utils/settings/internalWrites.ts`: Settings: internal writes (`markInternalWrite`, `consumeInternalWrite`)
+- `src/utils/settings/managedPath.ts`: Settings: managed path (`getManagedFilePath`, `getManagedSettingsDropInDir`)
+- `src/utils/settings/marketplaceAliases.ts`: Settings: marketplace aliases (`normalizeMarketplaceAliases`)
+- `src/utils/settings/mdm/constants.ts`: Settings: mdm constants (`getMacOSPlistPaths`, `MACOS_PREFERENCE_DOMAIN`)
+- `src/utils/settings/mdm/rawRead.ts`: Settings: raw read (`fireRawRead`, `startMdmRawRead`)
+- `src/utils/settings/mdm/settings.ts`: Settings: settings (`startMdmSettingsLoad`, `ensureMdmSettingsLoaded`)
+- `src/utils/settings/permissionValidation.ts`: Settings: permission validation (`validatePermissionRule`, `PermissionRuleSchema`)
+- `src/utils/settings/pluginOnlyPolicy.ts`: Settings: plugin only policy (`isRestrictedToPluginOnly`, `isSourceAdminTrusted`)
+- `src/utils/settings/schemaOutput.ts`: Settings: schema output (`generateSettingsJSONSchema`)
+- `src/utils/settings/settings.ts`: Settings: settings (`loadManagedFileSettings`, `getManagedFileSettingsPresence`)
+- `src/utils/settings/settingsCache.ts`: Settings: settings cache (`getSessionSettingsCache`, `setSessionSettingsCache`)
+- `src/utils/settings/toolValidationConfig.ts`: Settings: tool validation config (`ToolValidationConfig`, `TOOL_VALIDATION_CONFIG`)
+- `src/utils/settings/types.ts`: Settings contracts: types (`isMcpServerNameEntry`, `isMcpServerCommandEntry`)
+- `src/utils/settings/validateEditTool.ts`: Settings: validate edit tool (`validateInputForSettingsFileEdit`)
+- `src/utils/settings/validation.ts`: Settings: validation (`prepareSettingsHooks`, `formatZodError`)
+- `src/utils/settings/validationTips.ts`: Settings: validation tips (`getValidationTip`, `ValidationTip`)
+
+##### src/utils/shell
+
+- `src/utils/shell/agentEnv.test.ts`: Test agent env: adds AI_AGENT and the session id, keeping everything else
+- `src/utils/shell/agentEnv.ts`: Shell integration: agent env (`AGENT_ENV`, `withAgentEnv`)
+- `src/utils/shell/agentModelEnv.ts`: Shell integration: agent model env (`getAgentModelEnv`)
+- `src/utils/shell/bashAvailability.ts`: Shell integration: bash availability (`detectBash`, `resetBashAvailabilityCache`)
+- `src/utils/shell/bashInstaller.ts`: Shell integration: bash installer (`planBashInstall`, `runBashInstall`)
+- `src/utils/shell/bashProvider.ts`: Shell integration: bash provider (`createBashShellProvider`)
+- `src/utils/shell/longCommand.test.ts`: Test long command: a command that fits is the -c argument, with nothing added
+- `src/utils/shell/longCommand.ts`: Shell integration: long command (`shellCommandTransport`, `MAX_SHELL_ARGUMENT_LENGTH`)
+- `src/utils/shell/outputLimits.ts`: Shell integration: output limits (`getMaxOutputLength`, `BASH_MAX_OUTPUT_UPPER_LIMIT`)
+- `src/utils/shell/powershellDetection.ts`: Shell integration: powershell detection (`findPowerShell`, `getCachedPowerShellPath`)
+- `src/utils/shell/powershellProvider.ts`: Shell integration: powershell provider (`buildPowerShellArgs`, `createPowerShellProvider`)
+- `src/utils/shell/prefix.ts`: Shell integration: prefix (`createCommandPrefixExtractor`, `createSubcommandPrefixExtractor`)
+- `src/utils/shell/pythonInterpreter.test.ts`: Test python interpreter: rewrites python3 at the start
+- `src/utils/shell/pythonInterpreter.ts`: Shell integration: python interpreter (`detectPythonRewrite`, `rewritePythonInterpreter`)
+- `src/utils/shell/readOnlyCommandValidation.ts`: Shell integration: read only command validation (`containsVulnerableUncPath`, `validateFlagArgument`)
+- `src/utils/shell/resolveDefaultShell.ts`: Shell integration: resolve default shell (`resolveDefaultShell`)
+- `src/utils/shell/shellProvider.ts`: Shell integration: shell provider (`ShellProvider`, `SHELL_TYPES`)
+- `src/utils/shell/shellToolUtils.ts`: Shell integration: shell tool utils (`isPowerShellToolEnabled`, `SHELL_TOOL_NAMES`)
+- `src/utils/shell/specPrefix.ts`: Shell integration: spec prefix (`buildPrefix`, `DEPTH_RULES`)
+- `src/utils/shellConfig.ts`: Shared utility: shell config (`getShellConfigPaths`, `filterClaudeAliases`)
+- `src/utils/sideQueries.ts`: Shared utility: side queries (`areNonEssentialModelCallsDisabled`)
+- `src/utils/sideQuery.ts`: Shared utility: side query (`sideQuery`, `SideQueryOptions`)
+- `src/utils/sideQuestion.ts`: Shared utility: side question (`findBtwTriggerPositions`, `runSideQuestion`)
+- `src/utils/signal.ts`: Shared utility: signal (`createSignal`, `Signal`)
+- `src/utils/sinks.ts`: Shared utility: sinks (`initSinks`)
+- `src/utils/skills/skillChangeDetector.ts`: skills: skill change detector (`initialize`, `dispose`)
+- `src/utils/slashCommandParsing.ts`: Shared utility: slash command parsing (`parseSlashCommand`, `ParsedSlashCommand`)
+- `src/utils/sleep.ts`: Shared utility: sleep (`sleep`, `withTimeout`)
+- `src/utils/sliceAnsi.ts`: Shared utility: slice ansi (`sliceAnsi`)
+- `src/utils/slowOperations.ts`: Shared utility: slow operations (`callerFrame`, `jsonStringify`)
+- `src/utils/standaloneAgent.ts`: Shared utility: standalone agent (`getStandaloneAgentName`)
+- `src/utils/startupProfiler.ts`: Shared utility: startup profiler (`profileCheckpoint`, `profileReport`)
+- `src/utils/staticRender.tsx`: Shared utility: static render (`renderToAnsiString`, `renderToString`)
+- `src/utils/stats.ts`: Shared utility: stats (`aggregateClaudeCodeStats`, `aggregateClaudeCodeStatsForRange`)
+- `src/utils/statsCache.ts`: Shared utility: stats cache (`withStatsCacheLock`, `getStatsCachePath`)
+- `src/utils/status.tsx`: Shared utility: status (`buildSandboxProperties`, `buildIDEProperties`)
+- `src/utils/statusNoticeDefinitions.tsx`: Shared utility: status notice definitions (`statusNoticeDefinitions`, `getActiveNotices`)
+- `src/utils/statusNoticeHelpers.ts`: Shared utility: status notice helpers (`getAgentDescriptionsTotalTokens`, `AGENT_DESCRIPTIONS_THRESHOLD`)
+- `src/utils/stream.ts`: Shared utility: stream (`Stream`)
+- `src/utils/streamJsonStdoutGuard.ts`: Shared utility: stream json stdout guard (`installStreamJsonStdoutGuard`, `STDOUT_GUARD_MARKER`)
+- `src/utils/streamlinedTransform.ts`: Shared utility: streamlined transform (`createStreamlinedTransformer`, `shouldIncludeInStreamlined`)
+- `src/utils/stringUtils.ts`: Shared utility: string utils (`escapeRegExp`, `capitalize`)
+- `src/utils/subprocessEnv.ts`: Shared utility: subprocess env (`subprocessEnv`, `registerUpstreamProxyEnvFn`)
+- `src/utils/suggestions/commandSuggestions.ts`: Suggestions: command suggestions (`findMidInputSlashCommand`, `getBestCommandMatch`)
+- `src/utils/suggestions/directoryCompletion.ts`: Suggestions: directory completion (`parsePartialPath`, `scanDirectory`)
+- `src/utils/suggestions/shellHistoryCompletion.ts`: Suggestions: shell history completion (`clearShellHistoryCache`, `prependToShellHistoryCache`)
+- `src/utils/suggestions/skillUsageTracking.ts`: Suggestions: skill usage tracking (`recordSkillUsage`, `getSkillUsageScore`)
+- `src/utils/suggestions/slackChannelSuggestions.ts`: Suggestions: slack channel suggestions (`hasSlackMcpServer`, `getKnownChannelsVersion`)
+- `src/utils/surf/applyPhase.ts`: surf: apply phase (`computeSurfPhaseSwitch`, `applySurfPhaseSwitch`)
+- `src/utils/surf/detectPhase.ts`: surf: detect phase (`detectPhase`, `isHardOverridePhase`)
+- `src/utils/surf/extract.ts`: surf: extract (`extractLastUserText`, `estimateTranscriptTokens`)
+- `src/utils/surf/label.ts`: surf: label (`getSurfBannerLabel`)
+- `src/utils/surf/logger.ts`: surf: logger (`logSurfEntry`, `SurfLogEntry`)
+- `src/utils/surf/state.ts`: surf: state (`isSurfEnabled`, `setSurfEnabled`)
+
+##### src/utils/swarm
+
+- `src/utils/swarm/backends/ITermBackend.ts`: Agent teams: I term backend (`ITermBackend`)
+- `src/utils/swarm/backends/InProcessBackend.ts`: Agent teams: in process backend (`InProcessBackend`, `createInProcessBackend`)
+- `src/utils/swarm/backends/PaneBackendExecutor.ts`: Agent teams: pane backend executor (`PaneBackendExecutor`, `createPaneBackendExecutor`)
+- `src/utils/swarm/backends/TmuxBackend.ts`: Agent teams: tmux backend (`TmuxBackend`)
+- `src/utils/swarm/backends/detection.ts`: Agent teams: detection (`isInsideTmuxSync`, `isInsideTmux`)
+- `src/utils/swarm/backends/it2Setup.ts`: Agent teams: it2 setup (`detectPythonPackageManager`, `isIt2CliAvailable`)
+- `src/utils/swarm/backends/registry.ts`: Agent teams: registry (`ensureBackendsRegistered`, `registerTmuxBackend`)
+- `src/utils/swarm/backends/teammateModeSnapshot.ts`: Agent teams: teammate mode snapshot (`setCliTeammateModeOverride`, `getCliTeammateModeOverride`)
+- `src/utils/swarm/backends/types.ts`: Agent teams contracts: backends types (`isPaneBackend`, `BackendType`)
+- `src/utils/swarm/constants.ts`: Agent teams: swarm constants (`getSwarmSocketName`, `TEAM_LEAD_NAME`)
+- `src/utils/swarm/inProcessRunner.ts`: Agent teams: in process runner (`runInProcessTeammate`, `startInProcessTeammate`)
+- `src/utils/swarm/leaderPermissionBridge.ts`: Agent teams: leader permission bridge (`registerLeaderToolUseConfirmQueue`, `getLeaderToolUseConfirmQueue`)
+- `src/utils/swarm/permissionSync.ts`: Agent teams: permission sync (`getPermissionDir`, `generateRequestId`)
+- `src/utils/swarm/reconnection.ts`: Agent teams: reconnection (`computeInitialTeamContext`, `initializeTeammateContextFromSession`)
+- `src/utils/swarm/spawnInProcess.ts`: Agent teams: spawn in process (`spawnInProcessTeammate`, `killInProcessTeammate`)
+- `src/utils/swarm/spawnUtils.ts`: Agent teams: spawn utils (`getTeammateCommand`, `buildInheritedCliFlags`)
+- `src/utils/swarm/teamHelpers.ts`: Agent teams: team helpers (`sanitizeName`, `sanitizeAgentName`)
+- `src/utils/swarm/teammateInit.ts`: Agent teams: teammate init (`initializeTeammateHooks`)
+- `src/utils/swarm/teammateLayoutManager.ts`: Agent teams: teammate layout manager (`assignTeammateColor`, `getTeammateColor`)
+- `src/utils/swarm/teammateModel.ts`: Agent teams: teammate model (`getHardcodedTeammateModelFallback`)
+- `src/utils/swarm/teammatePromptAddendum.ts`: Agent teams: teammate prompt addendum (`TEAMMATE_SYSTEM_PROMPT_ADDENDUM`)
+- `src/utils/systemBoundaryProviders.test.ts`: Test system boundary providers: antigravity
+- `src/utils/systemBoundaryProviders.ts`: Shared utility: system boundary providers (`providerSplitsSystemBoundary`, `SYSTEM_BOUNDARY_SPLITTING_PROVIDERS`)
+- `src/utils/systemDirectories.ts`: Shared utility: system directories (`SystemDirectories`, `getSystemDirectories`)
+- `src/utils/systemPrompt.ts`: Shared utility: system prompt (`buildEffectiveSystemPrompt`, `SystemPrompt`)
+- `src/utils/systemPromptType.ts`: Shared utility: system prompt type (`asSystemPrompt`, `SystemPrompt`)
+- `src/utils/systemTheme.ts`: Shared utility: system theme (`SystemTheme`, `getSystemThemeName`)
+- `src/utils/taggedId.ts`: Shared utility: tagged id (`toTaggedId`)
+- `src/utils/task/TaskOutput.ts`: Task utilities: task output (`TaskOutput`)
+- `src/utils/task/diskOutput.ts`: Task utilities: disk output (`getTaskOutputDir`, `getTaskOutputPath`)
+- `src/utils/task/framework.ts`: Task utilities: framework (`updateTaskState`, `registerTask`)
+- `src/utils/task/outputFormatting.ts`: Task utilities: output formatting (`getMaxTaskOutputLength`, `formatTaskOutput`)
+- `src/utils/task/sdkProgress.ts`: Task utilities: sdk progress (`emitTaskProgress`)
+- `src/utils/task/taskOutcomes.ts`: Task utilities: task outcomes (`outcomeOfTask`, `recordTaskOutcomes`)
+- `src/utils/tasks.ts`: Shared utility: tasks (`setLeaderTeamName`, `clearLeaderTeamName`)
+- `src/utils/tauManagedOutputPaths.ts`: Shared utility: tau managed output paths (`getProjectTempDirForTauOutputPaths`, `isAllowedTauManagedTaskOutputPath`)
+- `src/utils/teamDiscovery.ts`: Shared utility: team discovery (`getTeammateStatuses`, `TeamSummary`)
+- `src/utils/teamMemoryOps.ts`: Shared utility: team memory ops (`isTeamMemorySearch`, `isTeamMemoryWriteOrEdit`)
+- `src/utils/teammate.ts`: Shared utility: teammate (`getParentSessionId`, `setDynamicTeamContext`)
+- `src/utils/teammateContext.ts`: Shared utility: teammate context (`TeammateContext`, `getTeammateContext`)
+- `src/utils/teammateMailbox.ts`: Shared utility: teammate mailbox (`getInboxPath`, `readMailbox`)
+- `src/utils/telemetry/betaSessionTracing.ts`: Telemetry: beta session tracing (`clearBetaTracingState`, `isBetaTracingEnabled`)
+- `src/utils/telemetry/bigqueryExporter.ts`: Telemetry: bigquery exporter (`BigQueryMetricsExporter`)
+- `src/utils/telemetry/events.ts`: Telemetry: events (`redactIfDisabled`, `logOTelEvent`)
+- `src/utils/telemetry/instrumentation.ts`: Telemetry: instrumentation (`bootstrapTelemetry`, `parseExporterTypes`)
+- `src/utils/telemetry/logger.ts`: Telemetry: logger (`ClaudeCodeDiagLogger`)
+- `src/utils/telemetry/perfettoTracing.ts`: Telemetry: perfetto tracing (`initializePerfettoTracing`, `isPerfettoTracingEnabled`)
+- `src/utils/telemetry/pluginTelemetry.ts`: Telemetry: plugin telemetry (`hashPluginId`, `getTelemetryPluginScope`)
+- `src/utils/telemetry/sessionTracing.ts`: Telemetry: session tracing (`isEnhancedTelemetryEnabled`, `startInteractionSpan`)
+- `src/utils/telemetry/skillLoadedEvent.ts`: Telemetry: skill loaded event (`logSkillsLoaded`)
+- `src/utils/telemetryAttributes.ts`: Shared utility: telemetry attributes (`getTelemetryAttributes`)
+- `src/utils/teleport.tsx`: Shared utility: teleport (`validateGitState`, `processMessagesForTeleportResume`)
+- `src/utils/teleport/api.ts`: teleport: api (`isTransientNetworkError`, `axiosGetWithRetry`)
+- `src/utils/teleport/environmentSelection.ts`: teleport: environment selection (`getEnvironmentSelectionInfo`, `EnvironmentSelectionInfo`)
+- `src/utils/teleport/environments.ts`: teleport: environments (`fetchEnvironments`, `createDefaultCloudEnvironment`)
+- `src/utils/teleport/gitBundle.ts`: teleport: git bundle (`createAndUploadGitBundle`, `BundleUploadResult`)
+- `src/utils/tempfile.ts`: Shared utility: tempfile (`generateTempFilePath`)
+- `src/utils/terminal.ts`: Shared utility: terminal (`renderTruncatedContent`, `isOutputLineTruncated`)
+- `src/utils/terminalAnimation.test.ts`: Test terminal animation: only GIF and WebP bytes are looked at at all
+- `src/utils/terminalAnimation.ts`: Shared utility: terminal animation (`maxAnimatedPixels`, `mayBeAnimated`)
+- `src/utils/terminalFootnotes.ts`: Shared utility: terminal footnotes (`resolveTerminalFootnotes`, `footnoteMarker`)
+- `src/utils/terminalGraphics.test.ts`: Test terminal graphics: kitty and ghostty select the Kitty protocol
+- `src/utils/terminalGraphics.ts`: Shared utility: terminal graphics (`markCellGeometryStale`, `isCellGeometryStale`)
+- `src/utils/terminalImage.test.ts`: Test terminal image: Windows Terminal on win32 gets truecolor
+- `src/utils/terminalImage.ts`: Shared utility: terminal image (`sextantGlyph`, `subpixelsPerCellX`)
+- `src/utils/terminalMarkdown.ts`: Shared utility: terminal markdown (`hasTerminalMarkdownSyntax`, `lexTerminalMarkdown`)
+- `src/utils/terminalMath.ts`: Shared utility: terminal math (`renderTerminalMath`, `MAX_MATH_SOURCE`)
+- `src/utils/terminalMathSymbols.ts`: Shared utility: terminal math symbols (`MATH_SYMBOLS`)
+- `src/utils/terminalPanel.ts`: Shared utility: terminal panel (`getTerminalPanelSocket`, `getTerminalPanel`)
+- `src/utils/textHighlighting.ts`: Shared utility: text highlighting (`segmentTextByHighlights`, `TextHighlight`)
+- `src/utils/theme.test.ts`: Test theme: offers exactly the requested palettes, each with a picker label
+- `src/utils/theme.ts`: Shared utility: theme (`normalizeThemeSetting`, `themeKeepsTerminalBackdrop`)
+- `src/utils/themeSetter.ts`: Shared utility: theme setter (`mountThemeWriter`, `mountedThemeWriter`)
+- `src/utils/thinking.ts`: Shared utility: thinking (`isUltrathinkEnabled`, `hasUltrathinkKeyword`)
+- `src/utils/thoughtSignatureCarrier.ts`: Shared utility: thought signature carrier (`isSignatureCarrierBlock`, `SIGNATURE_CARRIER_KEY`)
+- `src/utils/timeouts.ts`: Shared utility: timeouts (`getDefaultBashTimeoutMs`, `getMaxBashTimeoutMs`)
+- `src/utils/tmuxSocket.ts`: Shared utility: tmux socket (`getClaudeSocketName`, `getClaudeSocketPath`)
+- `src/utils/todo/types.ts`: todo contracts: types (`TodoItemSchema`, `TodoItem`)
+- `src/utils/tokenBudget.ts`: Shared utility: token budget (`parseTokenBudget`, `findTokenBudgetPositions`)
+- `src/utils/tokens.ts`: Shared utility: tokens (`getTokenUsage`, `getTokenCountFromUsage`)
+- `src/utils/toolDeferralPolicy.test.ts`: Test tool deferral policy: the excluded set is exactly the exact-prefix-cache providers
+- `src/utils/toolDeferralPolicy.ts`: Shared utility: tool deferral policy (`providerSupportsClientSideToolDiscovery`, `providerUsesExactPrefixCache`)
+- `src/utils/toolDiscoveryScan.ts`: Shared utility: tool discovery scan (`isToolReferenceBlock`, `scanDiscoveredToolNames`)
+- `src/utils/toolErrors.ts`: Shared utility: tool errors (`formatError`, `getErrorParts`)
+- `src/utils/toolInputForDisplay.test.ts`: Test tool input for display: a valid input is shown as it is
+- `src/utils/toolInputForDisplay.ts`: Shared utility: tool input for display (`parseToolInputForDisplay`)
+- `src/utils/toolInputValidationError.test.ts`: Test tool input validation error: recognises what toolExecution.ts actually emits
+- `src/utils/toolLedger.test.ts`: Test tool ledger: input key ignores object key order
+- `src/utils/toolLedger.ts`: Shared utility: tool ledger (`toolInputKey`, `collectToolCalls`)
+- `src/utils/toolPool.ts`: Shared utility: tool pool (`isPrActivitySubscriptionTool`, `applyCoordinatorToolFilter`)
+- `src/utils/toolResultCompression.test.ts`: Test tool result compression: explicitly disabled mode returns the existing preview byte-identically
+- `src/utils/toolResultCompression.ts`: Shared utility: tool result compression (`isToolResultCompressionEnabled`, `buildCompressedToolResultPreview`)
+- `src/utils/toolResultSearch.test.ts`: Test tool result search: returns matching lines with 1-based line numbers
+- `src/utils/toolResultSearch.ts`: Shared utility: tool result search (`truncateUtf8ToBytes`, `windowAround`)
+- `src/utils/toolResultStorage.test.ts`: Test tool result storage: allows Tau task output files under project temp sessions
+- `src/utils/toolResultStorage.ts`: Shared utility: tool result storage (`getPersistenceThreshold`, `getToolResultsDir`)
+- `src/utils/toolSchemaCache.ts`: Shared utility: tool schema cache (`getToolSchemaCache`, `clearToolSchemaCache`)
+- `src/utils/toolSearch.test.ts`: Test tool search: Cursor does not use Anthropic tool-search deferral
+- `src/utils/toolSearch.ts`: Shared utility: tool search (`getAutoToolSearchCharThreshold`, `isNativeLaneToolSearchEnabled`)
+- `src/utils/toolSearchCallDecision.ts`: Shared utility: tool search call decision (`rejectProviderFilteredToolCall`, `blindCallRecoveryHint`)
+- `src/utils/toolSearchCallGuard.ts`: Shared utility: tool search call guard (`getProviderFilteredToolCallDecision`, `getLazyToolCallDecision`)
+- `src/utils/toolSearchInput.ts`: Shared utility: tool search input (`normalizeToolSearchInput`)
+- `src/utils/toolSearchRequestFilter.ts`: Shared utility: tool search request filter (`resolveToolSearchRequestTransports`, `selectToolsForToolSearchRequest`)
+- `src/utils/toolSearchSafety.test.ts`: Test tool search safety: public ToolSearch JSON schema stays explicit and minimal
+- `src/utils/toolValidationError.ts`: Shared utility: tool validation error (`isToolInputValidationError`, `TOOL_INPUT_VALIDATION_ERROR_PREFIX`)
+- `src/utils/transcriptNavigator.test.ts`: Test transcript navigator: buildNavigatorTurns
+- `src/utils/transcriptNavigator.ts`: Shared utility: transcript navigator (`promptDisplayText`, `buildNavigatorTurns`)
+- `src/utils/transcriptSearch.ts`: Shared utility: transcript search (`renderableSearchText`, `toolUseSearchText`)
+- `src/utils/treeify.ts`: Shared utility: treeify (`treeify`, `TreeNode`)
+- `src/utils/treesitter/parser.ts`: Syntax analysis: parser (`isSupportedLanguage`, `parse`)
+- `src/utils/treesitter/validateEdit.test.ts`: Test validate edit: flags an edit that introduces a syntax error (.ts)
+- `src/utils/treesitter/validateEdit.ts`: Syntax analysis: validate edit (`languageForPath`, `validateEditSyntax`)
+- `src/utils/truncate.ts`: Shared utility: truncate (`truncate`, `truncatePathMiddle`)
+- `src/utils/ultraplan/ccrSession.ts`: ultraplan: ccr session (`UltraplanPollError`, `ExitPlanModeScanner`)
+- `src/utils/ultraplan/keyword.ts`: ultraplan: keyword (`findUltraplanTriggerPositions`, `findUltrareviewTriggerPositions`)
+- `src/utils/unaryLogging.ts`: Shared utility: unary logging (`logUnaryEvent`, `CompletionType`)
+- `src/utils/undercover.ts`: Shared utility: undercover (`isUndercover`, `getUndercoverInstructions`)
+- `src/utils/updateLock.test.ts`: Test update lock: migrates a stale legacy lock file without unlinking the shared path
+- `src/utils/updateLock.ts`: Shared utility: update lock (`UpdateLock`, `createUpdateLockHandoffEnvironment`)
+- `src/utils/user.ts`: Shared utility: user (`initUser`, `resetUserCache`)
+- `src/utils/userAgent.ts`: Shared utility: user agent (`getClaudeCodeUserAgent`)
+- `src/utils/userPromptKeywords.ts`: Shared utility: user prompt keywords (`matchesNegativeKeyword`, `matchesKeepGoingKeyword`)
+- `src/utils/uuid.ts`: Shared utility: uuid (`validateUuid`, `createAgentId`)
+- `src/utils/waitLoop.test.ts`: Test wait loop: the transcript loop: nudged at the third round, stopped two rounds later
+- `src/utils/waitLoop.ts`: Shared utility: wait loop (`backgroundTasksFor`, `toolResultText`)
+- `src/utils/warningHandler.ts`: Shared utility: warning handler (`resetWarningHandler`, `initializeWarningHandler`)
+- `src/utils/wellFormedText.test.ts`: Test well formed text: cut helpers never split a pair
+- `src/utils/wellFormedText.ts`: Shared utility: well formed text (`isWellFormedText`, `toWellFormedText`)
+- `src/utils/which.ts`: Shared utility: which (`which`, `whichSync`)
+- `src/utils/windowsClipboardText.ts`: Shared utility: windows clipboard text (`windowsClipboardTextCommand`)
+- `src/utils/windowsPaths.ts`: Shared utility: windows paths (`setShellIfWindows`, `discoverGitBashPath`)
+- `src/utils/windowsTerminal.ts`: Shared utility: windows terminal (`getWindowsTerminalStreams`, `hasWindowsConsoleTTY`)
+- `src/utils/withResolvers.ts`: Shared utility: with resolvers (`withResolvers`)
+- `src/utils/wordDiffBudget.ts`: Shared utility: word diff budget (`tokenizeWordsForDiff`, `boundedWordDiff`)
+- `src/utils/words.ts`: Shared utility: words (`generateWordSlug`, `generateShortWordSlug`)
+- `src/utils/workloadContext.ts`: Shared utility: workload context (`getWorkload`, `runWithWorkload`)
+- `src/utils/worktree.ts`: Shared utility: worktree (`validateWorktreeSlug`, `getCurrentWorktreeSession`)
+- `src/utils/worktreeBase.ts`: Shared utility: worktree base (`WorktreeBase`, `WorktreeBaseError`)
+- `src/utils/worktreeModeEnabled.ts`: Shared utility: worktree mode enabled (`isWorktreeModeEnabled`)
+- `src/utils/wrapperWatch.ts`: Shared utility: wrapper watch (`watchForKilledWrapper`)
+- `src/utils/xdg.ts`: Shared utility: xdg (`getXDGStateHome`, `getXDGCacheHome`)
+- `src/utils/xml.ts`: Shared utility: xml (`escapeXml`, `escapeXmlAttr`)
+- `src/utils/yaml.ts`: Shared utility: yaml (`parseYaml`)
+- `src/utils/zodToJsonSchema.ts`: Shared utility: zod to json schema (`zodToJsonSchema`, `JsonSchema7Type`)
+
+#### src/vim
+
+- `src/vim/motions.ts`: Vim editing: motions (`resolveMotion`, `isInclusiveMotion`)
+- `src/vim/operators.ts`: Vim editing: operators (`executeOperatorMotion`, `executeOperatorFind`)
+- `src/vim/textObjects.ts`: Vim editing: text objects (`findTextObject`, `TextObjectRange`)
+- `src/vim/transitions.ts`: Vim editing: transitions (`transition`, `TransitionContext`)
+- `src/vim/types.ts`: Vim editing contracts: types (`isOperatorKey`, `isTextObjScopeKey`)
+
+#### src/voice
+
+- `src/voice/heyModeEnabled.ts`: Voice session: hey mode enabled (`isHeyModeFeatureOn`, `isHeyModeEnabled`)
+- `src/voice/holdKeyGesture.ts`: Voice session: hold key gesture (`createHoldKeyGesture`)
+- `src/voice/liveAgentTurnTracker.ts`: Voice session: live agent turn tracker (`createLiveAgentTurnTracker`)
+- `src/voice/liveProtocol.ts`: Voice session: live protocol (`parseLiveServerEvent`, `buildLiveSessionPayload`)
+- `src/voice/liveSession.ts`: Voice session: live session (`LiveVoiceSession`, `LiveVoiceSnapshot`)
+- `src/voice/liveTransport.ts`: Voice session: live transport (`parseLiveCallId`, `liveSessionHeaders`)
+- `src/voice/liveVoices.ts`: Voice session: live voices (`isLiveVoice`, `resolveLiveVoice`)
+- `src/voice/nativeVoice.ts`: Load the platform voice addon and expose native operations
+- `src/voice/pushToTalkHold.ts`: Voice session: push to talk hold (`createPushToTalkHold`, `HOLD_RELEASE_MS`)
+- `src/voice/recordingIndicator.ts`: Voice session: recording indicator (`getRecordingIndicator`)
+- `src/voice/voiceConversation.ts`: Voice session: voice conversation (`getSelectedLiveVoice`, `setSelectedLiveVoice`)
+
+#### editors
+
+- `editors/vscode/.vscode/launch.json`: Configure editor debug launches
+- `editors/vscode/.vscode/tasks.json`: Define editor tasks
+- `editors/vscode/.vscodeignore`: Exclude files from the VSIX archive
+- `editors/vscode/esbuild.mjs`: Bundle or watch the ACP chat extension
+- `editors/vscode/media/main.css`: Style the VS Code chat webview
+- `editors/vscode/media/main.js`: Drive chat webview interactions and extension messaging
+- `editors/vscode/package.json`: Declare tau-vscode package metadata and requirements
+- `editors/vscode/src/acpClient.ts`: Connect the extension to Tau over ACP stdio
+- `editors/vscode/src/chatViewProvider.ts`: Manage the webview and translate its actions to agent requests
+- `editors/vscode/src/extension.ts`: Activate the chat extension and register editor commands
+- `editors/vscode/tsconfig.json`: Configure TypeScript compilation and resolution
+
+#### labs
+
+- `labs/mods/lab.mjs`: Run mods integration scenarios
+- `labs/mods/lib/fake-model.mjs`: mods lab: fake model
+- `labs/mods/lib/sandbox.mjs`: mods lab: sandbox
+- `labs/mods/lib/terminal.mjs`: mods lab: terminal
+- `labs/mods/mods/lab-app/.claude-plugin/plugin.json`: Register lab-app plugin metadata and contributions
+- `labs/mods/mods/lab-app/hooks/hooks.json`: Bind lab-app hooks to events
+- `labs/mods/mods/lab-app/hooks/register.ts`: Exercise lab-app fixtures: hook registration
+- `labs/mods/mods/lab-org/.claude-plugin/plugin.json`: Register lab-org plugin metadata and contributions
+- `labs/mods/mods/lab-org/hooks/hooks.json`: Bind lab-org hooks to events
+- `labs/mods/mods/lab-org/hooks/register.ts`: Exercise lab-org fixtures: hook registration
+- `labs/mods/mods/lab-refused/.claude-plugin/plugin.json`: Register lab-refused plugin metadata and contributions
+- `labs/mods/mods/lab-refused/hooks/hooks.json`: Bind lab-refused hooks to events
+- `labs/mods/mods/lab-refused/hooks/register.ts`: Exercise lab-refused fixtures: hook registration
+- `labs/mods/mods/lab-stream/.claude-plugin/plugin.json`: Register lab-stream plugin metadata and contributions
+- `labs/mods/mods/lab-stream/hooks/hooks.json`: Bind lab-stream hooks to events
+- `labs/mods/mods/lab-stream/hooks/register.ts`: Exercise lab-stream fixtures: hook registration
+- `labs/mods/mods/lab-tail/.claude-plugin/plugin.json`: Register lab-tail plugin metadata and contributions
+- `labs/mods/mods/lab-tail/hooks/hooks.json`: Bind lab-tail hooks to events
+- `labs/mods/mods/lab-tail/hooks/register.ts`: Exercise lab-tail fixtures: hook registration
+- `labs/mods/mods/lab-ui/.claude-plugin/plugin.json`: Register lab-ui plugin metadata and contributions
+- `labs/mods/mods/lab-ui/hooks/broken.tsx`: Exercise lab-ui fixtures: broken component
+- `labs/mods/mods/lab-ui/hooks/clock.tsx`: Exercise lab-ui fixtures: clock component
+- `labs/mods/mods/lab-ui/hooks/hooks.json`: Bind lab-ui hooks to events
+- `labs/mods/mods/lab-ui/hooks/register.tsx`: Exercise lab-ui fixtures: hook registration
+- `labs/mods/mods/lab-ui/hooks/spark.tsx`: Exercise lab-ui fixtures: spark component
+- `labs/print-mode/lab.mjs`: Run print-mode integration scenarios
+- `labs/print-mode/lib/fake-model.mjs`: print-mode lab: fake model
+- `labs/print-mode/lib/sandbox.mjs`: print-mode lab: sandbox
+- `labs/print-mode/lib/tool-names.mjs`: print-mode lab: tool names
+- `labs/print-mode/lib/wire.mjs`: print-mode lab: wire
+- `labs/print-mode/scenarios.mjs`: print-mode lab: scenarios
+
+#### native
+
+- `native/shell-parser/go.mod`: Declare Go module identity, language version and dependencies
+- `native/shell-parser/go.sum`: Verify downloaded Go dependencies
+- `native/shell-parser/main.go`: Read a JSON command, parse shell syntax and return structure or diagnostics
+- `native/tau-tools/fuzzy.go`: Rank fuzzy search matches
+- `native/tau-tools/git.go`: Inspect Git repository state
+- `native/tau-tools/go.mod`: Declare Go module identity, language version and dependencies
+- `native/tau-tools/go.sum`: Verify downloaded Go dependencies
+- `native/tau-tools/highlight.go`: Highlight source code in a terminal
+- `native/tau-tools/main.go`: Dispatch requests to Go helper implementations
+- `native/tau-tools/markdown.go`: Render Markdown for a terminal
+- `native/tau-tools/pick.go`: Present interactive item selection
+- `native/tau-tools/sysinfo.go`: Read machine statistics
+- `native/tau-voice/.cargo/config.toml`: Set Cargo build options
+- `native/tau-voice/.npmignore`: Exclude native development files from npm packaging
+- `native/tau-voice/Cargo.lock`: Pin the Rust workspace dependency graph
+- `native/tau-voice/Cargo.toml`: Declare crate dependencies and build configuration
+- `native/tau-voice/build.rs`: Configure the Rust addon build for Node
+- `native/tau-voice/cmake/voice.cmake`: Configure native voice dependency compilation
+- `native/tau-voice/engine/Cargo.toml`: Declare crate dependencies and build configuration
+- `native/tau-voice/engine/src/audio.rs`: Process captured audio and queued playback
+- `native/tau-voice/engine/src/device/coreaudio.rs`: Access macOS audio devices through Core Audio
+- `native/tau-voice/engine/src/device/linux.rs`: Access Linux audio devices
+- `native/tau-voice/engine/src/device/mod.rs`: Select platform audio device implementations
+- `native/tau-voice/engine/src/device/unsupported.rs`: Return unsupported-platform device behavior
+- `native/tau-voice/engine/src/device/wasapi.rs`: Access Windows audio devices through WASAPI
+- `native/tau-voice/engine/src/lib.rs`: Expose Rust voice engine modules
+- `native/tau-voice/engine/src/live.rs`: Manage live WebRTC audio and media state
+- `native/tau-voice/rust-toolchain.toml`: Select the stable Rust toolchain
+- `native/tau-voice/src/audio.rs`: Expose audio device and playback operations to JavaScript
+- `native/tau-voice/src/lib.rs`: Assemble the Node voice binding modules
+- `native/tau-voice/src/live.rs`: Bridge live media operations and callbacks to Node
+- `native/tau-voice/test/addon.test.mjs`: Test addon: built addon exports the supported N-API voice interface
+
+#### packages
+
+- `packages/tau-installer/bin/tau-installer.mjs`: Start the npm installer command
+- `packages/tau-installer/lib/installer.mjs`: Resolve npm and construct the policy-scoped install invocation
+- `packages/tau-installer/package.json`: Declare @abdoknbgit/tau-installer package metadata and requirements
+- `packages/tau-installer/test/installer.test.mjs`: Test installer: package has no dependencies or lifecycle scripts
+
+#### platform-packages
+
+- `platform-packages/tau-voice-darwin-arm64/package.json`: Declare @abdoknbgit/tau-voice-darwin-arm64 package metadata and requirements
+- `platform-packages/tau-voice-darwin-x64/package.json`: Declare @abdoknbgit/tau-voice-darwin-x64 package metadata and requirements
+- `platform-packages/tau-voice-linux-arm64/package.json`: Declare @abdoknbgit/tau-voice-linux-arm64 package metadata and requirements
+- `platform-packages/tau-voice-linux-x64/package.json`: Declare @abdoknbgit/tau-voice-linux-x64 package metadata and requirements
+- `platform-packages/tau-voice-win32-arm64/package.json`: Declare @abdoknbgit/tau-voice-win32-arm64 package metadata and requirements
+- `platform-packages/tau-voice-win32-x64/package.json`: Declare @abdoknbgit/tau-voice-win32-x64 package metadata and requirements
+
+#### plugins
+
+- `plugins/.claude-plugin/marketplace.json`: Catalog available plugins
+- `plugins/tau-git-memory/.claude-plugin/plugin.json`: Register tau-git-memory plugin metadata and contributions
+- `plugins/tau-git-memory/commands/recall.md`: Define Git memory command: recall
+- `plugins/tau-git-memory/commands/remember.md`: Define Git memory command: remember
+- `plugins/tau-git-memory/commands/status.md`: Define Git memory command: status
+- `plugins/tau-git-memory/commands/tree.md`: Define Git memory command: tree
+- `plugins/tau-git-memory/hooks/hooks.json`: Bind tau-git-memory hooks to events
+- `plugins/tau-git-memory/scripts/git-memory.mjs`: Store, tag, query and inject branch-aware Git memory
+- `plugins/tau-git-memory/skills/git-memory-recall/SKILL.md`: Provide instructions for git-memory-recall
+- `plugins/tau-git-memory/skills/git-memory-remember/SKILL.md`: Provide instructions for git-memory-remember
+
+#### release
+
+- `release/npm-shrinkwrap.production.json`: Pin the production npm graph for publication
+- `release/production-shrinkwrap.mjs`: Generate, check, stage and clean the production npm lock
+- `release/publish-voice-release.mjs`: Coordinate native voice release publication
+- `release/sync-voice-packages.mjs`: Synchronize platform package contents and metadata
+- `release/verify-installer-published.mjs`: Check that the required installer is published
+- `release/verify-native-voice.mjs`: Verify voice artifacts and their integrity manifest
+- `release/voice-addon-version.json`: Pin the separately released platform package version
+
+#### scripts
+
+- `scripts/analyze-antigravity-cache.mjs`: Analyze Antigravity cache behavior
+- `scripts/audit-plugin-marketplaces.mjs`: Inspect plugin marketplace entries
+- `scripts/build-native-shell-parser.mjs`: Compile the optional Go shell parser
+- `scripts/build-native-tools.mjs`: Compile the optional Go tool collection
+- `scripts/build-native-voice.mjs`: Build the locked Rust addon for the target platform
+- `scripts/diagnose-openrouter-tools.mjs`: Diagnose OpenRouter tool support
+- `scripts/graphics-doctor.mjs`: Check terminal graphics capabilities
+- `scripts/image-runtime.mjs`: Prepare and recover image processing dependencies
+- `scripts/native-voice.mjs`: Resolve a target-specific voice addon and manifest
+- `scripts/node-runtime.mjs`: Check Node runtime compatibility
+- `scripts/platform-support.mjs`: Describe supported platform and processor combinations
+- `scripts/postinstall.mjs`: Prepare platform assets including ripgrep during installation
+- `scripts/preinstall.mjs`: Check install prerequisites and lifecycle conditions
+- `scripts/refresh-commandcode-models.mjs`: Refresh the CommandCode model seed
+- `scripts/smoke_command_help.mjs`: Exercise CLI command help output
+- `scripts/test-openrouter-free-tools.mjs`: Probe tool support on free OpenRouter models
+- `scripts/test-openrouter-tool-roundtrip.mjs`: Exercise an OpenRouter tool round trip
+- `scripts/test-plan-files.mjs`: Run plan file and approval checks
+- `scripts/test-voice.mjs`: Run the voice regression suites
+- `scripts/update-lock.mjs`: Coordinate synchronous update leases during lifecycle repairs
+- `scripts/verify-deps.mjs`: Verify package dependency consistency
+
+#### tau-vscode
+
+- `tau-vscode/.vscode/launch.json`: Configure editor debug launches
+- `tau-vscode/package.json`: Declare tau-vscode package metadata and requirements
+- `tau-vscode/scripts/lint.js`: Run Node syntax checks recursively on extension source
+- `tau-vscode/src/companion/handlers/diagnostics.js`: Return editor diagnostic data
+- `tau-vscode/src/companion/handlers/diff.js`: Present proposed changes in the editor
+- `tau-vscode/src/companion/handlers/handlers.test.js`: Test handlers: severityLabel maps VS Code severity numbers to readable strings
+- `tau-vscode/src/companion/lockfile.js`: Publish and remove IDE discovery metadata
+- `tau-vscode/src/companion/lockfile.test.js`: Test lockfile: buildLockfileContent shapes the JSON the CLI expects
+- `tau-vscode/src/companion/server.js`: Serve IDE tools on an authenticated loopback socket
+- `tau-vscode/src/companion/server.test.js`: Test server: buildToolList exposes name/description/schema for each registered tool
+- `tau-vscode/src/extension.js`: Activate the terminal companion and IDE integration
+- `tau-vscode/src/extension.test.js`: Test extension: renderControlCenterHtml uses the Tau wordmark, status rail, and warm action hierarchy
+- `tau-vscode/src/presentation.js`: Format companion presentation and status information
+- `tau-vscode/src/presentation.test.js`: Test presentation: truncateMiddle keeps the profile filename visible
+- `tau-vscode/src/state.js`: Maintain companion state
+- `tau-vscode/src/state.test.js`: Test state: chooseLaunchWorkspace prefers the active workspace folder
+- `tau-vscode/themes/claudex-dark.json`: Define the dark editor theme
+- `tau-vscode/themes/claudex-light.json`: Define the light editor theme
+
+#### test
+
+- `test/agent-cache-ttl-lanes.test.mjs`: Test agent cache ttl lanes: Anthropic markers carry the agent lifetime on every breakpoint, both ways
+- `test/agent-conversation-view.test.mjs`: Test agent conversation view: a viewed foreground agent shows each message as it runs, and stays when it finishes
+- `test/agent-frontmatter-parity.test.mjs`: Test agent frontmatter parity: plugin agents read when_to_use, autoCompactWindow and experimental.cacheTtl like Claude Code
+- `test/agent-name-session-lifecycle.test.mjs`: Test agent name session lifecycle: session switches do not carry aborted agents or unrelated task types
+- `test/agent-omit-claudemd.test.mjs`: Test agent omit claudemd: Markdown agents accept only explicit true/false without mutating their frontmatter
+- `test/agents-md-memory.test.mjs`: Test agents md memory: AGENTS.md alone is loaded as project memory
+- `test/agents-skills-discovery.test.mjs`: Test agents skills discovery: a repo without .agents/skills loads exactly the skills it loaded before
+- `test/analyze-antigravity-cache.test.mjs`: Test analyze antigravity cache: gap buckets are disjoint with inclusive upper bounds
+- `test/answer-turn-placeholder.test.mjs`: Test answer turn placeholder: unsent messages around a contentless answer: resume matches live
+- `test/anthropic-sdk-auth.test.mjs`: Test anthropic sdk auth: an API key goes in x-api-key alone
+- `test/antigravity-transport.test.mjs`: Test antigravity transport: a probed fetch reports its own connection: new, then reused
+- `test/ask-user-question-bypass.test.mjs`: Test ask user question bypass: setting is an optional boolean, with no schema-injected default
+- `test/auth-port-owners.test.mjs`: Test auth port owners: only an exact local TCP port matches, not its neighbours
+- `test/auto-compact-memory-parity.test.mjs`: Test auto compact memory parity: a pass-through automatic hook keeps the session-memory fast path and hook ordering
+- `test/background-wait-loop.test.mjs`: Test background wait loop: a check on a long log shows its newest output, says it was cut, and where the rest is
+- `test/bash-cwd-persistence.test.mjs`: Test bash cwd persistence behavior
+- `test/busy-settings-file-cli.test.mjs`: Test busy settings file cli behavior
+- `test/ci-ripgrep.test.mjs`: Test ci ripgrep: both Windows CI paths use the checked retry helper
+- `test/cline-tool-validation.test.mjs`: Test cline tool validation: repeated invalid calls remain blocked after exactly two repair attempts
+- `test/clipboard-text.test.mjs`: Test clipboard text: Windows payload is locale-independent and never interpolated into commands
+- `test/commandcode-cache-usage.test.ts`: Test commandcode cache usage: OpenAI cached_tokens after the finish chunk
+- `test/commandcode-provider.test.ts`: Test commandcode provider behavior
+- `test/compact-repl-resume-cli.test.mjs`: Test compact repl resume cli behavior
+- `test/compact-resume-context-cli.test.mjs`: Test compact resume context cli: context restored by /compact reaches every later resumed turn and each request extends the last
+- `test/compact-retained-usage.test.mjs`: Test compact retained usage: retained usage cannot immediately trigger another compaction or a stale context display
+- `test/compaction-config.test.mjs`: Test compaction config: retention requires an explicit true, without rewriting malformed settings
+- `test/config-escape.test.mjs`: Test config escape: Esc on the first /config of a session undoes Display images
+- `test/console-title.test.mjs`: Test console title: leaving does not leave the console without a title
+- `test/copilot-catalog.test.mjs`: Test copilot catalog: the picker keeps what Copilot says it serves this account on chat completions
+- `test/copilot-initiator.test.mjs`: Test copilot initiator: a typed prompt is the user's request, with or without Tau's context around it
+- `test/copy-response.test.mjs`: Test copy response: copy skips every registered sentinel without excluding ordinary synthetic-model text
+- `test/core-tool-contracts.test.mjs`: Test core tool contracts: core tool fields and serialized byte budgets stay stable
+- `test/empty-tool-call.test.mjs`: Test empty tool call: an empty tool_use block gets {} once the message ends with tool_use
+- `test/env-working-directory.test.mjs`: Test env working directory: a cd inside the project leaves the environment block unchanged
+- `test/eval-bridge-outcomes.test.mjs`: Test eval bridge outcomes: a returned error result fails the bridge call instead of reading as success
+- `test/fallback-effort.test.mjs`: Test fallback effort: unsupported fallback effort is clamped without overwriting the original preference
+- `test/file-history-eval.test.mjs`: Test file history eval: a cell tracks its edits but leaves big files and bulk output untracked
+- `test/file-read-range-dedup.test.mjs`: Test file read range dedup: lines an earlier result shows unchanged come back as a short note, once
+- `test/file-read-source-maps.test.mjs`: Test file read source maps: two-line read returns a short numbered view, raw state and raw listeners
+- `test/fireworks-models.test.mjs`: Test fireworks models: a thinking ladder read before the table arrived stays for the session
+- `test/fixtures/lsp-lifecycle-server.mjs`: Provide a test fixture: lsp lifecycle server
+- `test/fixtures/mcp-launch-server.mjs`: Provide a test fixture: mcp launch server
+- `test/fixtures/prompt-frame.tsx`: Provide a test fixture: prompt frame
+- `test/fixtures/slow-mcp-server.mjs`: Provide a test fixture: slow mcp server
+- `test/fixtures/theme-layout.tsx`: Provide a test fixture: theme layout
+- `test/foreground-agent-cancellation.test.mjs`: Test foreground agent cancellation: dialog kill aborts the running foreground request without cancelling the turn
+- `test/foreign-rule-formats.test.mjs`: Test foreign rule formats: Cursor: the four rule types map to the right activation
+- `test/foreign-rules-integration.test.mjs`: Test foreign rules integration: Cursor: only alwaysApply rules load eagerly
+- `test/fullscreen-scroll-rendering.test.mjs`: Test fullscreen scroll rendering: a waiting spinner wakes after scrolling out and back without provider updates
+- `test/goal-loop-cli.test.mjs`: Test goal loop cli behavior
+- `test/headless-hook-blocking.test.mjs`: Test headless hook blocking: headless hook denials report their reason, fail explicitly, and never submit a model request
+- `test/headless-hook-resume.test.mjs`: Test headless hook resume: headless hook deferral survives restart, rechecks hooks, and keeps the cached prefix
+- `test/helpers/bun-source-shims.ts`: Provide test support: bun source shims
+- `test/helpers/cli-lab.mjs`: Provide test support: cli lab
+- `test/helpers/derive-mcp-test-build.mjs`: Provide test support: derive mcp test build
+- `test/helpers/fake-antigravity-fetch.mjs`: Provide test support: fake antigravity fetch
+- `test/helpers/fake-local-model-server.mjs`: Provide test support: fake local model server
+- `test/helpers/ink-built-runtime.mjs`: Provide test support: ink built runtime
+- `test/helpers/mcp-built-runtime.mjs`: Provide test support: mcp built runtime
+- `test/helpers/openai-agent-completion-preload.mjs`: Provide test support: openai agent completion preload
+- `test/helpers/openai-turn-lifecycle-preload.mjs`: Provide test support: openai turn lifecycle preload
+- `test/helpers/repl-startup.mjs`: Provide test support: repl startup
+- `test/helpers/stop-process-tree.mjs`: Provide test support: stop process tree
+- `test/hook-cache-session.test.mjs`: Test hook cache session: on providers that pin a session to a server, the main thread's hooks have a session per hook kind
+- `test/hook-engine-compatibility.test.mjs`: Test hook engine compatibility: interactive host confirmation does not keep ordinary command-hook stdin open
+- `test/hook-interactive-ui.test.mjs`: Test hook interactive ui: hook confirmation renders both choices and accepts keyboard selection
+- `test/hook-parity-boundaries.test.mjs`: Test hook parity boundaries: one deferred call executes nothing, batches ignore defer, and cancellation never runs tools
+- `test/hook-process-launch.test.mjs`: Test hook process launch: PowerShell parser preparation retains the configured deadline and never silently drops UTF-8 setup
+- `test/host-published-prices.test.mjs`: Test host published prices: Requesty prices each upstream and region from its own list, with its prompt-size tiers
+- `test/image-processor-recovery.test.mjs`: Test image processor recovery: an unavailable decoder gives one stable failure hint and one recovery attempt across all image paths
+- `test/image-runtime.test.mjs`: Test image runtime: target selection distinguishes native Windows, both macOS architectures, glibc and musl
+- `test/latex-rendering.test.mjs`: Test latex rendering: shared ANSI renderer preserves code and parses math in every Markdown container
+- `test/lifecycle-bridge.test.mjs`: Test lifecycle bridge: writes an exact-version marker atomically with no temporary file left behind
+- `test/lifecycle-hook-compatibility.test.mjs`: Test lifecycle hook compatibility: submission blocks before any regular or forked skill expansion and suppresses the original text
+- `test/live-voice-auth.test.mjs`: Test live voice auth: fresh voice auth returns the session token/account, never the API key
+- `test/live-voice-delegation-timeout.test.mjs`: Test live voice delegation timeout: a delegation the REPL never completes is given up on, not left pending
+- `test/live-voice-lifecycle-audit.test.mjs`: Test live voice lifecycle audit: explicit /bye during failed-session teardown keeps voice off
+- `test/live-voice-registry.test.mjs`: Test live voice registry: all nine Codex voices resolve and the default is Sol
+- `test/live-voice-session.test.mjs`: Test live voice session: /hey arms the call without recording; hold captures; release and /bye stop devices
+- `test/live-voice-startup-timeout.test.mjs`: Test live voice startup timeout: a stalled startup fails on a deadline instead of hanging forever
+- `test/live-voice-transport.test.mjs`: Test live voice transport: signaling uses the OMP live model/voice/protocol and the ChatGPT session credential
+- `test/live-voice-ui.test.mjs`: Test live voice ui: hold opens once, repeats keep it open, and 200ms silence releases it
+- `test/local-model-compaction.test.mjs`: Test local model compaction: a long conversation compacts within the context Tau needs where Ollama's own is too small (an 8 GB GPU)
+- `test/local-model-preload-cli.test.mjs`: Test local model preload cli behavior
+- `test/local-model-speed.test.mjs`: Test local model speed: Ollama: its own figures are shown exactly, even with thinking Tau doesn't display
+- `test/lsp-lifecycle.test.mjs`: Test lsp lifecycle: startup plus repeated plugin refresh keeps one server and working diagnostics
+- `test/markdown-code-preview.test.mjs`: Test markdown code preview: short code is complete, and the fold threshold does not hide content
+- `test/markdown-list-items.test.mjs`: Test markdown list items: text after a code block stays in its item instead of repeating the number
+- `test/markdown-table-copy.test.mjs`: Test markdown table copy: table source is unchanged while safe TSV uses logical inline text
+- `test/mcp-consent-cli.test.mjs`: Test mcp consent cli behavior
+- `test/mcp-contract-validation.test.mjs`: Test mcp contract validation: a call matching its schema is accepted
+- `test/mcp-crash-restart-cli.test.mjs`: Test mcp crash restart cli behavior
+- `test/mcp-decode-status.test.mjs`: Test mcp decode status: a native adapter rebuilds the argument object
+- `test/mcp-discovery.test.mjs`: Test mcp discovery: a single-page listing asks once and returns everything
+- `test/mcp-error-result-shape.test.mjs`: Test mcp error result shape: a plain MCP failure keeps its diagnostic as text
+- `test/mcp-final-guard.test.mjs`: Test mcp final guard: a permission handler cannot send arguments the server never agreed to
+- `test/mcp-hostile-servers-cli.test.mjs`: Test mcp hostile servers cli: a bad tool costs its server that tool, and a long name keeps working for hooks and rules
+- `test/mcp-input-coercion.test.mjs`: Test mcp input coercion: a stringified array becomes an array
+- `test/mcp-instructions-normalization.test.mjs`: Test mcp instructions normalization behavior
+- `test/mcp-instructions-wire.test.mjs`: Test mcp instructions wire: wire audit accepts independent context and rejects instructions inside every tool-result format
+- `test/mcp-instructions/anthropic-reply.mjs`: Exercise MCP instructions: anthropic reply
+- `test/mcp-instructions/formats.mjs`: Exercise MCP instructions: formats
+- `test/mcp-instructions/mcp-server.mjs`: Exercise MCP instructions: mcp server
+- `test/mcp-instructions/net.mjs`: Exercise MCP instructions: net
+- `test/mcp-instructions/package-lock.json`: Pin the npm dependency graph
+- `test/mcp-instructions/package.json`: Declare tau-mcp-instructions-tests package metadata and requirements
+- `test/mcp-instructions/run.mjs`: Drive end-to-end MCP instruction tests on provider lanes
+- `test/mcp-instructions/script.mjs`: Exercise MCP instructions: script
+- `test/mcp-instructions/summarize.mjs`: Exercise MCP instructions: summarize
+- `test/mcp-instructions/wire-checks.mjs`: Exercise MCP instructions: wire checks
+- `test/mcp-launch-barrier-integration.test.mjs`: Test mcp launch barrier integration: a connected server publishes its tools and settles
+- `test/mcp-lifecycle-boundaries.test.mjs`: Test mcp lifecycle boundaries: R3 actual close handler cannot clear a replacement published during cleanup
+- `test/mcp-no-claudeai-connectors.test.mjs`: Test mcp no claudeai connectors: cheap mode still returns no MCP servers
+- `test/mcp-outcomes.test.mjs`: Test mcp outcomes: a successful call records that it was sent and succeeded
+- `test/mcp-plugin-setup-guidance.test.mjs`: Test mcp plugin setup guidance: the prompt says MCP servers are managed through the CLI
+- `test/mcp-prebuilt-isolation.test.mjs`: Test mcp prebuilt isolation: a same-named MCP tool and prebuilt tool do not share a decision
+- `test/mcp-readiness.test.mjs`: Test mcp readiness: an empty registry is settled
+- `test/mcp-reload-cli.test.mjs`: Test mcp reload cli: an SDK plugin reload that replaces a startup server closes the old process
+- `test/mcp-repeated-call-guard.test.mjs`: Test mcp repeated call guard: a third attempt with the same argument shape is a repeat
+- `test/mcp-runtime-boundaries.test.mjs`: Test mcp runtime boundaries: all provider decode routes reach the same mod rewrite, permission and result pipeline
+- `test/mcp-schema-projection.test.mjs`: Test mcp schema projection: a keyword is still dropped where it really is a keyword
+- `test/mcp-setup-launch.test.mjs`: Test mcp setup launch: invalid schemas and missing environment variables still produce diagnostics
+- `test/mcp-setup-real.mjs`: Exercise real MCP setup: mcp setup real
+- `test/mcp-setup-scopes.test.mjs`: Test mcp setup scopes: CLI round-trips exact argv and scopes; local &gt; project &gt; user; unrelated config survives
+- `test/mcp-tool-execution.test.mjs`: Test mcp tool execution: R1.1 a valid call reaches the tool exactly once
+- `test/mcp-tool-result-ui.test.mjs`: Test mcp tool result ui: discovered MCP content-array results remain visible in normal and transcript terminal views
+- `test/mcp-tool-timeout.test.mjs`: Test mcp tool timeout: a plain millisecond value is used as written
+- `test/memory-index-guard.test.mjs`: Test memory index guard: Vitest-never-Jest orphan save gets a reminder without modifying memory
+- `test/memory-index-tool-results.test.mjs`: Test memory index tool results: both production mappers surface the recorded orphan-save case
+- `test/mermaid-launch.test.mjs`: Test mermaid launch: interactive Tau draws Mermaid and scrolls back to it without feature flags
+- `test/mermaid-rendering.test.mjs`: Test mermaid rendering: surviving Mermaid messages render through repeated rewind slices and new conversation IDs
+- `test/message-display-hooks.test.mjs`: Test message display hooks: streaming batches keep whole lines, stable IDs and a single final remainder
+- `test/meta-usage.test.mjs`: Test meta usage: /usage reports the key, this session's spend at published rates and rate-limit headroom
+- `test/mistral-agent-routing.test.mjs`: Test mistral agent routing: Mistral omitted and tier selections use Large 3 independently of the parent
+- `test/mistral-cache-isolation.test.mjs`: Test mistral cache isolation: worker compaction refreshes only its Mistral snapshots across models and endpoints
+- `test/mistral-non-reasoning-history.test.mjs`: Test mistral non reasoning history: a model the catalog lists as non-reasoning gets the conversation without its thinking
+- `test/mistral-subagent-resume.test.mjs`: Test mistral subagent resume: saved Mistral route validates JSON shape and requires a concrete model
+- `test/mod-conversation-cli.test.mjs`: Test mod conversation cli: a mod that answers anew each time still leaves the prompt and the tools as they were
+- `test/mod-load-cli.test.mjs`: Test mod load cli: a mod is compiled again only when a source of it changed
+- `test/mod-prompt-box-cli.test.mjs`: Test mod prompt box cli behavior
+- `test/mod-session-cli.test.mjs`: Test mod session cli behavior
+- `test/mod-settings-cli.test.mjs`: Test mod settings cli: a mod lists the settings, and sets each as the menu would
+- `test/model-browser-variant-ids.test.mjs`: Test model browser variant ids: the agent model selector saves an Anthropic pick as the model's own id
+- `test/model-shortcut-hooks.test.mjs`: Test model shortcut hooks: settings and hotkey preflight refuse deny/ask without running deferred selection effects
+- `test/models-dev-ladders.test.mjs`: Test models dev ladders: the table keeps thinking options for every effort host and names them
+- `test/native-cli-shutdown.test.mjs`: Test native cli shutdown: shipped CLI exits cleanly after repeated real native Reads and releases the project directory
+- `test/native-voice-packaging.test.mjs`: Test native voice packaging: a complete universal artifact collection verifies against its manifest
+- `test/native-voice-postinstall.test.mjs`: Test native voice postinstall: real voice postinstall verifies bundled audio without Rust, external executables, or model downloads
+- `test/native-voice-runtime.test.mjs`: Test native voice runtime: installed audio verifies and stages without Rust or any executable on PATH
+- `test/nested-agents-memory.test.mjs`: Test nested agents memory: reading below the startup cwd lazily attaches AGENTS.md and preserves CLAUDE.md-only discovery
+- `test/network-wait-cli.test.mjs`: Test network wait cli: a turn that cannot connect waits for the network and finishes once it is back
+- `test/nim-models.test.mjs`: Test nim models: the table keeps tool calling for NVIDIA's host only
+- `test/nim-strict-fallback.test.mjs`: Test nim strict fallback: the matcher takes the strict refusal and nothing else
+- `test/node-runtime.test.mjs`: Test node runtime: runtime checks preserve require(esm) support and use the upstream Windows fix boundaries
+- `test/ollama-base-url.test.mjs`: Test ollama base url: nothing saved: this machine, as before
+- `test/ollama-cloud.test.mjs`: Test ollama cloud: names: the Ollama app's alias and the name ollama.com serves
+- `test/openai-agent-completion.test.mjs`: Test openai agent completion behavior
+- `test/openai-cache-diagnostics.test.mjs`: Test openai cache diagnostics: disabled diagnostics never inspect a request or serialize usage
+- `test/openai-effort.test.mjs`: Test openai effort: environment, per-request CLI/agent values and merged settings have consistent precedence
+- `test/openai-native-routing.test.mjs`: Test openai native routing: native tool shaping is stable before auth refresh and resolver installation
+- `test/openai-prompt-suggestions.test.mjs`: Test openai prompt suggestions: other providers retain the same suggestion fork and parent context
+- `test/openai-reasoning-normalization.test.mjs`: Test openai reasoning normalization: a reasoning-only answer retains opaque state on the existing placeholder live and after resume
+- `test/openai-reasoning-transport.test.mjs`: Test openai reasoning transport behavior
+- `test/openai-turn-lifecycle.test.mjs`: Test openai turn lifecycle behavior
+- `test/openai-turn-state.test.mjs`: Test openai turn state: replays the first metadata token within a turn and resets on a new turn on the same socket
+- `test/openai-websocket.test.mjs`: Test openai websocket: a ChatGPT login streams every request of a conversation over one kept socket
+- `test/opencode-context-catalog.test.mjs`: Test opencode context catalog: MiMo free rows retain their published 200K; Go variants use their own windows
+- `test/openrouter-context-display.test.mjs`: Test openrouter context display: OpenRouter retains measured 54k/55k usage while each next response has provisional zero usage
+- `test/openrouter-tool-execution.test.mjs`: Test openrouter tool execution: OpenRouter workflow instructions agree with eager schemas
+- `test/optional-argument-placeholders.test.mjs`: Test optional argument placeholders: the recorded zero-filled Browser call runs without the zeros its schema rejects
+- `test/optional-integrations.test.mjs`: Test optional integrations: the highlighter works without cli-highlight
+- `test/orchestrator-awareness.test.mjs`: Test orchestrator awareness: a plain session gets no orchestrator section on any provider
+- `test/orchestrator-permissions.test.mjs`: Test orchestrator permissions: a plain session decides as before
+- `test/peer-flag-cli.test.mjs`: Test peer flag cli: tau --peer takes tasks from the start, under its -n name, until /peers off
+- `test/peer-role-resume.test.mjs`: Test peer role resume: an orchestrator conversation continued in a session that is not one is told so once, after what it sent
+- `test/plan-approval-integration.test.mjs`: Test plan approval integration: clear-context approval starts naming once, after the fresh execution session exists
+- `test/plan-approval-naming.test.mjs`: Test plan approval naming: successful approval names its captured execution session and announces the actual new path
+- `test/plan-approval-repl-cli.test.mjs`: Test plan approval repl cli behavior
+- `test/plan-branch-lifecycle.test.mjs`: Test plan branch lifecycle: /branch persists its own plan identity and a fresh runtime resumes it independently
+- `test/plan-consumer-review.test.mjs`: Test plan consumer review: a fork rewind cannot restore or recreate files belonging to the source plan
+- `test/plan-editor.test.mjs`: Test plan editor: plan editing keeps the event loop alive and restores terminal state
+- `test/plan-file-consumers.test.mjs`: Test plan file consumers: current and retired plan aliases follow the actual filesystem case semantics
+- `test/plan-file-reference-lifecycle.test.mjs`: Test plan file reference lifecycle: a resumed fork ignores inherited source-plan snapshot identity
+- `test/plan-file-reference-metadata.test.mjs`: Test plan file reference metadata: all full-log readers preserve validated current filename independently of the legacy slug
+- `test/plan-file-storage.test.mjs`: Test plan file storage: portable filename policy rejects paths and handles reserved, long, accented, and agent names
+- `test/plan-file-ui.test.mjs`: Test plan file ui: nested reports, root Markdown, and sibling prefix directories keep ordinary file UI
+- `test/plan-mode-binding.test.mjs`: Test plan mode binding: a fork immediately announces its own editable plan despite a recent inherited source reminder
+- `test/plan-mode-bypass.test.mjs`: Test plan mode bypass: plan mode without bypass asks before anything that changes state, as before
+- `test/plan-notification-prefix.test.mjs`: Test plan notification prefix: a real rename notice preserves native Codex instructions, tools, affinity, and previous input prefix
+- `test/plan-preview-path.test.mjs`: Test plan preview path: plan preview omits the editor hint when no editor is supplied
+- `test/plan-rename-notification.test.mjs`: Test plan rename notification: a real plan rename waits for the next main-thread request without queueing a turn
+- `test/plan-session-review.test.mjs`: Test plan session review: clear cannot deliver a completed old-session rename notice to the new session
+- `test/plan-storage-review.test.mjs`: Test plan storage review: legacy resume cannot adopt another plan whose title occupies the old slug
+- `test/platform-support.test.mjs`: Test platform support: Windows System32 tools follow SystemRoot instead of assuming drive C
+- `test/plugin-agent-selection.test.mjs`: Test plugin agent selection: default agents recurse, while explicit files replace discovery and keep flat names
+- `test/plugin-archive-source.test.mjs`: Test plugin archive source: a zip with the plugin at its top installs as is
+- `test/plugin-command-source.test.mjs`: Test plugin command source: an install shows the command and runs it only once accepted
+- `test/plugin-dependency-versions.test.mjs`: Test plugin dependency versions: ZIP installations retain dependency constraints
+- `test/plugin-install-marketplace.test.mjs`: Test plugin install marketplace: slash install parses marketplace flags, quoting, aliases and source refs
+- `test/plugin-local-loading.test.mjs`: Test plugin local loading: ZIP sessions load valid siblings, reject traversal, and preserve prior extractions across edits
+- `test/plugin-marketplace-catalog.test.mjs`: Test plugin marketplace catalog: an entry this build cannot use leaves the rest of its marketplace working
+- `test/plugin-mcpb-cli.test.mjs`: Test plugin mcpb cli: a plugin with an .mcpb server works through the real CLI
+- `test/plugin-mcpb-loading.test.mjs`: Test plugin mcpb loading: a bundle asking for python3 runs on every OS
+- `test/plugin-mod-api-surface.test.mjs`: Test plugin mod api surface: classic.PreToolUse takes the call envelope and answers allow, ask or deny with updated input
+- `test/plugin-mod-auto-compact.test.mjs`: Test plugin mod auto compact: automatic mod replacement receives its own agent transcript and uses the normal compact result
+- `test/plugin-mod-cli.test.mjs`: Test plugin mod cli: shipped CLI loads a TypeScript mod on first startup and runs real external programs without a model request
+- `test/plugin-mod-client.test.mjs`: Test plugin mod client: a Client draws on the drawing thread: its state, timer and keys, sandboxed; a post is a ui.message whose props…
+- `test/plugin-mod-compiler-helpers.test.mjs`: Test plugin mod compiler helpers: same-file named helpers and helper chains execute through the compiled worker
+- `test/plugin-mod-context-propagation.test.mjs`: Test plugin mod context propagation behavior
+- `test/plugin-mod-direct-mcp-cli.test.mjs`: Test plugin mod direct mcp cli: CLI test cancellation closes descendants holding inherited output pipes
+- `test/plugin-mod-direct-mcp.test.mjs`: Test plugin mod direct mcp: direct mod MCP calls preserve raw results and run earlier API middleware exactly once
+- `test/plugin-mod-matcher.test.mjs`: Test plugin mod matcher: worker matcher preserves nested partial objects, arrays and fresh global regex state
+- `test/plugin-mod-mcp-api.test.mjs`: Test plugin mod mcp api: mod list, check and call use one live MCP snapshot and reject removed tools
+- `test/plugin-mod-mcp-publication.test.mjs`: Test plugin mod mcp publication: direct MCP synchronous publication settles tools without waiting for ancillary discovery
+- `test/plugin-mod-model-fork-cli.test.mjs`: Test plugin mod model fork cli: real CLI: $.model.fork resends the main request's prefix and leaves the conversation's own requests untouched
+- `test/plugin-mod-notice-ui.test.mjs`: Test plugin mod notice ui: a plugin line draws dim with a dot outside verbose mode, and stays out of the model request
+- `test/plugin-mod-op-events-cli.test.mjs`: Test plugin mod op events cli: real CLI: host calls are events for the mods above, globs observe them, and timers run without holding -p open
+- `test/plugin-mod-op-events.test.mjs`: Test plugin mod op events: mods above a caller observe, rewrite, refuse and answer its host calls; its own and lower hooks never see them
+- `test/plugin-mod-panes.test.mjs`: Test plugin mod panes: an open the mod makes by itself waits for a wide terminal; one the person asks for shows; one pane shows, the…
+- `test/plugin-mod-permissions.test.mjs`: Test plugin mod permissions: a compiled tool.check mod can tighten allow without executing tools or settling a query
+- `test/plugin-mod-process-platform.test.mjs`: Test plugin mod process platform: portable mod processes preserve argv, stdin, environment, cwd, final newlines and nonzero status
+- `test/plugin-mod-prompt-api-queue.test.mjs`: Test plugin mod prompt api queue: submission arguments reject forged identity and malformed attachment metadata before enqueueing
+- `test/plugin-mod-prompt-queue.test.mjs`: Test plugin mod prompt queue: queued prompts retain ordinary batching without submission hooks
+- `test/plugin-mod-prompt-submit-api.test.mjs`: Test plugin mod prompt submit api: fire-and-forget command submission survives its handler and acknowledges only its own turn start
+- `test/plugin-mod-prompt-submit-cli.test.mjs`: Test plugin mod prompt submit cli: shipped CLI runs two mod-submitted turns independently and reads live history without changing cache prefixes
+- `test/plugin-mod-prompt-turn-cli.test.mjs`: Test plugin mod prompt turn cli: real CLI helper rewrites and drops prompts, preserves cache prefixes and reports final streaming usage
+- `test/plugin-mod-prompt-turn.test.mjs`: Test plugin mod prompt turn: prompt rewrite reaches transcript, settings hooks and history while preserving SDK attachments
+- `test/plugin-mod-read-cache.test.mjs`: Test plugin mod read cache: redirected native Reads survive disable and re-enable in one session without clearing ordinary caches
+- `test/plugin-mod-registration.test.mjs`: Test plugin mod registration: registered tool metadata has stable schemas, names and conservative permissions
+- `test/plugin-mod-runtime.test.mjs`: Test plugin mod runtime: TypeScript modules import plugin-local helpers and preserve state across events
+- `test/plugin-mod-session-api.test.mjs`: Test plugin mod session api: worker session reads use live main state; only hooks above the caller intercept
+- `test/plugin-mod-session-compact-cli.test.mjs`: Test plugin mod session compact cli: real compact calls honor vetoes, use the native summary request, and resume the accepted conversation
+- `test/plugin-mod-session-messages.test.mjs`: Test plugin mod session messages: rows pair each tool with its own result and return independent copies
+- `test/plugin-mod-session-state.test.mjs`: Test plugin mod session state: main session reads use live authoritative getters and return detached values
+- `test/plugin-mod-skill-prompt-cli.test.mjs`: Test plugin mod skill prompt cli: real CLI skill expansion reaches the model, keeps its cache prefix, and respects disable/restart
+- `test/plugin-mod-skill-prompt.test.mjs`: Test plugin mod skill prompt: frontmatter snapshots preserve plain YAML data and explain omitted data without changing the parser output
+- `test/plugin-mod-startup-identity-cli.test.mjs`: Test plugin mod startup identity cli behavior
+- `test/plugin-mod-startup.test.mjs`: Test plugin mod startup: session.start is one dependency-ordered middleware chain and both mods register commands
+- `test/plugin-mod-state-audio.test.mjs`: Test plugin mod state audio: $.state: versions, compare-and-set, the owner alone writes, and a hook above sees previous and rewrites the value
+- `test/plugin-mod-store.test.mjs`: Test plugin mod store: exact plugin identities remain isolated when their legacy directory names collide
+- `test/plugin-mod-tiers.test.mjs`: Test plugin mod tiers: prependPlugins and appendPlugins seat mods around the ones a person installs; next.trace lists the links beneath
+- `test/plugin-mod-tool-cli.test.mjs`: Test plugin mod tool cli: real Tau tool calls use mod tools, rewritten inputs, permission checks, and scoped tool APIs
+- `test/plugin-mod-tool-execution.test.mjs`: Test plugin mod tool execution: tool.call rewrites reach the real schema and permission pipeline
+- `test/plugin-mod-tool-ui.test.mjs`: Test plugin mod tool ui: registered JSON results render through the actual terminal success path in normal and transcript views
+- `test/plugin-mod-turn-step-cli.test.mjs`: Test plugin mod turn step cli: real CLI: a turn.step hook rewrites the streamed text, sends another model, and reads the result and next.trace
+- `test/plugin-mod-ui.test.mjs`: Test plugin mod ui: a JSX pane takes the keys: autoFocus, hotkeys, typing the mod echoes, a pick; Esc gives the keys back
+- `test/plugin-mod-unload.test.mjs`: Test plugin mod unload: unloading a mod whose action still runs holds the process until it is done
+- `test/plugin-reload-skills.test.mjs`: Test plugin reload skills: explicit plugin reload refreshes mounted slash commands and preserves conditional activation
+- `test/plugin-runtime-boundaries.test.mjs`: Test plugin runtime boundaries: reserved marketplace names require the actual official host and organization
+- `test/plugin-skill-compatibility.test.mjs`: Test plugin skill compatibility: dependency parsing preserves ranges, qualifiers and legacy caret references
+- `test/plugin-tool-history-ui.test.mjs`: Test plugin tool history ui: a recorded registered-tool call stays visible after its live inventory is removed
+- `test/plugin-update-marketplace-refresh.test.mjs`: Test plugin update marketplace refresh: plugin update refreshes a stale Git marketplace and preserves its SHA boundary
+- `test/print-killed-wrapper.test.mjs`: Test print killed wrapper: killing npm's tau.cmd stops the run and lets the script finish
+- `test/print-mode-requests.test.mjs`: Test print mode requests: a key refused at the prompt gives way to the subscription login
+- `test/production-shrinkwrap.test.mjs`: Test production shrinkwrap: canonical shrinkwrap is production-only and pins the tested graph
+- `test/prompt-frame.test.mjs`: Test prompt frame: a short prompt gets a frame that hugs it
+- `test/prompt-hook-continuation.test.mjs`: Test prompt hook continuation: Stop: ok:false sends the reason back and the turn goes on until the condition holds
+- `test/prompt-input-frame.test.mjs`: Test prompt input frame: the text width the cursor model wraps at is the width the frame gives the text
+- `test/prompt-suggestions-layout.test.mjs`: Test prompt suggestions layout: a tall command opens at its beginning and exposes its full content by scrolling
+- `test/provider-effort.test.mjs`: Test provider effort: every registered provider has an explicit effort policy, with excluded lanes delegated unchanged
+- `test/provider-failure.test.mjs`: Test provider failure behavior
+- `test/provider-flag-cli.test.mjs`: Test provider flag cli: an unknown --provider is refused, with the providers to choose from
+- `test/provider-sdk-clients.test.mjs`: Test provider sdk clients: Bedrock rewrites the URL, signs with AWS, streams, and shares the SDK
+- `test/recent-context-compaction.test.mjs`: Test recent context compaction: keeps exact recent tool exchanges and the existing cache-sharing summary request
+- `test/recent-context-persistence.test.mjs`: Test recent context persistence: real transcript roundtrip retains exact messages, then survives another compaction and full compact
+- `test/release-gate.test.mjs`: Test release gate: release gate verifies latest version and exact local tarball integrity without a shell
+- `test/release-notes.test.mjs`: Test release notes: /release-notes prints Tau's newest release, not a cached Claude Code changelog
+- `test/remote-local-cli.test.mjs`: Test remote local cli: --remote-local refuses --print, which has no session to serve
+- `test/repl-resume-skills-list-cli.test.mjs`: Test repl resume skills list cli: /resume inside a window leaves the resumed conversation with exactly one skills list
+- `test/resume-prompt-cache.test.mjs`: Test resume prompt cache: resuming on Anthropic sends the same system prompt, tools and history
+- `test/ripgrep-postinstall.test.mjs`: Test ripgrep postinstall: current usable vendored ripgrep skips the download
+- `test/ripgrep-recovery.test.mjs`: Test ripgrep recovery: an explicitly preferred working system ripgrep keeps priority over the bundled binary
+- `test/run-source-tests.mjs`: Discover and run colocated TypeScript tests with Bun
+- `test/run-unlisted-tests.mjs`: Run top-level MJS tests not covered by named CI steps
+- `test/rust-lsp-setup.test.mjs`: Test rust lsp setup: Rust LSP recommendation distinguishes plugin, enable, and server setup
+- `test/settings-hook-compatibility.test.mjs`: Test settings hook compatibility: settings preserve valid hooks and non-hook fields while reporting future extensions
+- `test/simplify-variants.test.mjs`: Test simplify variants: the Agent tool selects the four-agent fan-out
+- `test/skill-pre-approved-tools.test.mjs`: Test skill pre approved tools: the pre-approved tools are named, not counted
+- `test/slash-command-line-break.test.mjs`: Test slash command line break: a line break or tab after a real command name ends the name
+- `test/spinner-verbs-setting.test.mjs`: Test spinner verbs setting: with no setting, the spinner and the line after a turn use the built-in verbs
+- `test/subagent-model-config.test.mjs`: Test subagent model config: Same as main model saves at once, and Esc restores the absent setting
+- `test/subagent-model-resume.test.mjs`: Test subagent model resume: a saved route needs a known provider other than Mistral and a concrete model
+- `test/subagent-model-setting.test.mjs`: Test subagent model setting: built-in agents carry the setting scope; the fork never does
+- `test/task-outcomes.test.mjs`: Test task outcomes: a finished task keeps its outcome after eviction
+- `test/telemetry-otlp-exporters.test.mjs`: Test telemetry otlp exporters: OTLP gRPC delivers metrics and logs
+- `test/terminal-footnotes.test.mjs`: Test terminal footnotes: complete documents number notes by first reference and reuse repeated references
+- `test/terminal-math.test.mjs`: Test terminal math: common notation, grouping, nested arguments, scripts and matrices
+- `test/theme-layout.test.mjs`: Test theme layout: theme canvases retain natural short transcript and picker heights
+- `test/tool-execution-unavailable-tools.test.mjs`: Test tool execution unavailable tools: an ordinary unknown tool name still reports no such tool
+- `test/tool-hook-compatibility.test.mjs`: Test tool hook compatibility: PostToolUse rewrites built-in results before serialization and keeps context
+- `test/tool-prompt-contracts.test.mjs`: Test tool prompt contracts: prompt compression leaves all four parameter schemas unchanged
+- `test/tool-prompt-points.json`: Store tool prompt test data
+- `test/tool-rendering-safeguards.test.mjs`: Test tool rendering safeguards: ordinary word edits preserve exact whitespace and Unicode on both sides
+- `test/tool-result-budget.test.mjs`: Test tool result budget: cheap policy changes cheap mode only and env overrides win
+- `test/tool-schema-spelling.test.mjs`: Test tool schema spelling: unions are plain anyOf, whichever form zod chose
+- `test/tool-schema-strict-per-model.test.mjs`: Test tool schema strict per model: strict follows each request's model, whichever model built the cached schema first
+- `test/tool-search-wording.test.mjs`: Test tool search wording: ToolSearch is offered only where a discovery transport runs for the provider and model
+- `test/tree-tool.test.mjs`: Test tree tool: lists the folder: folders first with counts, files with sizes, ignored places named
+- `test/typed-keys-cli.test.mjs`: Test typed keys cli behavior
+- `test/typed-keys.test.mjs`: Test typed keys: letters with terminal replies between them all arrive, past the number of drawings React allows in a row
+- `test/undici-dispatcher-fetch.test.mjs`: Test undici dispatcher fetch: a custom CA certificate leaves the API client its headers
+- `test/update-routing.test.mjs`: Test update routing: interactive updates fail closed for an unknown installation
+- `test/view-command-windows-cli.test.mjs`: Test view command windows cli behavior
+- `test/view-command-windows.test.mjs`: Test view command windows: a phone can still run every command meant for it
+- `test/voice-platform-packages.test.mjs`: Test voice platform packages: a package is declared for exactly the supported targets
+- `test/worktree-base.test.mjs`: Test worktree base: HEAD includes six unpushed commits, stays offline, and ignores dirty files
